@@ -25,6 +25,30 @@ import { assetUrl } from './loader.js';
  */
 export type ReverbBus = GainNode & { dispose(): void };
 
+/**
+ * 创建一个**时间轴安全**的空间音频监听器。
+ *
+ * three 的 `AudioListener` 每次更新都用 `context.currentTime + timeDelta`
+ * 作为 WebAudio 的 ramp 终点（`PositionalAudio` 读的也是同一个值）。
+ * 一旦 timeDelta 为负 —— 时钟被回拨时就会发生，例如测试用假时钟把
+ * `performance.now()` 拨回过去 —— 终点会变成负数，WebAudio 直接抛
+ * RangeError。而这个调用位于渲染循环里，一抛就整帧停摆。
+ *
+ * 这里把 timeDelta 钳在非负区间：three 写入时钳一次，其它对象读到的
+ * 也是钳过的值。正常情况下 delta 本就为正，行为完全不变。
+ */
+export function createAudioListener(): THREE.AudioListener {
+  const listener = new THREE.AudioListener();
+  let delta = 0;
+  Object.defineProperty(listener, 'timeDelta', {
+    configurable: true,
+    enumerable: true,
+    get: () => delta,
+    set: (value: number) => { delta = Number.isFinite(value) ? Math.max(0, value) : 0; },
+  });
+  return listener;
+}
+
 export function createReverbBus(context: BaseAudioContext, wetness = 0.32, destination: AudioNode = context.destination): ReverbBus {
   const convolver = context.createConvolver();
   convolver.buffer = createImpulseResponse(context, 1.8, 2.6);

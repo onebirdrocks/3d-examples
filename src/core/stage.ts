@@ -3,7 +3,7 @@ import { createEnvironment } from './environment.js';
 import { applyFraming } from './framing.js';
 import { AudioAnalysis } from './audio-analysis.js';
 import { LightingRig } from './lighting.js';
-import { createReverbBus, type ReverbBus } from './audio.js';
+import { createAudioListener, createReverbBus, type ReverbBus } from './audio.js';
 import { SpatialAudioBus } from './spatial-audio.js';
 import type {
   SceneContext,
@@ -36,7 +36,7 @@ export class Stage {
   /** 音频分析：场景据此让 3D 跟随音乐变化。 */
   readonly audio = new AudioAnalysis();
   /** 空间音频监听器：每帧跟随当前相机（XR 下是头显位置）。 */
-  readonly listener = new THREE.AudioListener();
+  readonly listener = createAudioListener();
   readonly spatialAudio = new SpatialAudioBus();
   /** 光照装置：自动曝光 / 实时环境反射 / 间接光探针。 */
   private readonly rig: LightingRig;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { createEnvironment } from './environment.js';
 import { applyFraming } from './framing.js';
 import { AudioAnalysis } from './audio-analysis.js';
-import { createReverbBus } from './audio.js';
+import { createAudioListener, createReverbBus } from './audio.js';
 import { LightingRig } from './lighting.js';
 import type { SceneContext, SceneDefinition, SceneEnvironment } from '../scenes/types.js';
 
@@ -31,7 +31,7 @@ export class ThumbnailBaker {
   private readonly quality: number;
   private readonly warmupFrames: number;
   private readonly analysis = new AudioAnalysis();
-  private readonly listener = new THREE.AudioListener();
+  private readonly listener = createAudioListener();
   private readonly reverb = createReverbBus(this.listener.context);
   private readonly rig: LightingRig;
 
