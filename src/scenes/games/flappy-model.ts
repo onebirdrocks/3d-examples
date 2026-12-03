@@ -46,6 +46,16 @@ export class FlappyFlight {
     return true;
   }
 
+  /**
+   * 是否已经可以重开。
+   *
+   * 冷却按仿真时间（每帧至多 0.1 秒）推进，帧率低的设备上墙钟要等更久，
+   * 界面需要据此如实反映可操作状态。
+   */
+  get canRestart(): boolean {
+    return this.phase !== 'over' || this.restartWait <= 0;
+  }
+
   pause(): void {
     if (this.phase === 'playing') { this.phase = 'paused'; this.accumulator = 0; }
   }

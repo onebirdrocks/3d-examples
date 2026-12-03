@@ -166,7 +166,7 @@ function create(ctx: SceneContext): SceneInstance {
 
   function refreshHUD() {
     if (!ctx.isPreview && flight.score > best) { best = flight.score; save(BEST_KEY, best); }
-    const key = `${flight.phase}:${flight.score}:${best}:${context.isXR}:${suspended}:${view}:${isAR(context)}`;
+    const key = `${flight.phase}:${flight.score}:${best}:${context.isXR}:${suspended}:${view}:${isAR(context)}:${flight.canRestart}`;
     if (key === hudKey) return;
     hudKey = key;
     const h = header.context;
@@ -206,10 +206,11 @@ function create(ctx: SceneContext): SceneInstance {
     panel.hidden = context.isXR;
     panel.dataset.phase = flight.phase;
     panel.dataset.view = view;
+    panel.dataset.restart = String(flight.canRestart);
     status.textContent = `${view === 'first-person' ? '第一人称' : '侧视'} · ${({ ready: '准备起飞', playing: '飞行中', paused: '已暂停', over: '本局结束' })[flight.phase]} · ${flight.score} 分 · 最高 ${best}`;
     if (suspended) status.textContent = '画面已暂停，请在体验设置中继续画面';
     flapButton.textContent = ({ ready: '开始飞行', playing: '扇动翅膀', paused: '继续飞行', over: '再玩一次' })[flight.phase];
-    flapButton.disabled = suspended;
+    flapButton.disabled = suspended || !flight.canRestart;
     pauseButton.textContent = flight.phase === 'paused' ? '继续' : '暂停';
     pauseButton.disabled = suspended || flight.phase === 'ready' || flight.phase === 'over';
     pauseButton.setAttribute('aria-pressed', String(flight.phase === 'paused'));

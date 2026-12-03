@@ -102,7 +102,8 @@ try {
   assert.equal(await hud.getAttribute('data-phase'), 'paused');
   await page.getByRole('button', { name: '继续飞行', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.flappy-controls').dataset.phase === 'over');
-  await page.waitForTimeout(750);
+  // 冷却按仿真时间推进，帧率低的设备上墙钟要等更久，这里等界面真正允许重开
+  await page.waitForFunction(() => document.querySelector('.flappy-controls').dataset.restart === 'true');
   await page.locator('#scene-canvas').click({ position: { x: 500, y: 350 } });
   assert.equal(await hud.getAttribute('data-phase'), 'playing');
   await page.locator('#scene-title').click();
