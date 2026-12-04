@@ -256,11 +256,24 @@ main {
 }
 
 .hero__lede {
-  margin: 0 0 34px;
+  margin: 0 0 14px;
   max-width: 56ch;
   font-size: clamp(15px, 1.5vw, 18px);
   line-height: 1.78;
   color: var(--text-dim);
+}
+
+.hero__credits {
+  margin: 0 0 34px;
+  max-width: 72ch;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--text-dim);
+}
+
+.hero__credits strong {
+  color: var(--text);
+  white-space: nowrap;
 }
 
 .hero__actions {
