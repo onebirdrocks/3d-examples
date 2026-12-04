@@ -47,7 +47,6 @@ export interface HudController {
   notify(text: string, tone?: Tone): void;
   setRegionBanner(name: string | null, subtitle?: string): void;
   setTutorial(text: string | null): void;
-  setCinematic(text: string | null): void;
   setPerf(snapshot: PerfSnapshot | null): void;
   dispose(): void;
 }
@@ -227,10 +226,6 @@ export function createHud(): HudController {
   tutorialBox.hidden = true;
   root.appendChild(tutorialBox);
 
-  const cinematicBox = el('div', 'wl-cinematic');
-  cinematicBox.hidden = true;
-  root.appendChild(cinematicBox);
-
   /* ---------------- 区域横幅 ---------------- */
 
   const banner = el('div', 'wl-banner');
@@ -277,7 +272,7 @@ export function createHud(): HudController {
     }
   }
 
-  function updateCompass(yaw: number, markers: MapMarker[], player: { x: number; z: number }): void {
+  function updateCompass(yaw: number, markers: MapMarker[], player: { x: number; z: number }, tracked: MapMarker | null): void {
     const width = measureCompass();
     let heading = ((yaw * 180) / Math.PI) % 360;
     if (heading < 0) heading += 360;
@@ -298,11 +293,14 @@ export function createHud(): HudController {
         const cap = el('span', 'wl-cmark__label');
         node.appendChild(cap);
         markerLayer.appendChild(node);
-        entry = { node, lastX: Number.NaN, lastEdge: 0, lastVisible: false };
+        entry = { node, lastX: Number.NaN, lastEdge: 0, lastVisible: true };
         markerEntries.set(marker.id, entry);
       }
-      const dx = marker.x - player.x;
-      const dz = marker.z - player.z;
+      const selected = marker === tracked;
+      const target = selected && marker.task ? marker.task.target : marker;
+      const dx = target.x - player.x;
+      const dz = target.z - player.z;
+      entry.node.classList.toggle('is-tracked', selected);
       const bearing = Math.atan2(dx, -dz);
       let delta = (bearing * 180) / Math.PI - heading;
       while (delta > 180) delta -= 360;
@@ -326,7 +324,7 @@ export function createHud(): HudController {
         entry.node.classList.toggle('is-off', outOfRange);
         entry.lastEdge = edge;
       }
-      const visible = !outOfRange;
+      const visible = selected || !outOfRange;
       if (visible !== entry.lastVisible) {
         entry.node.classList.toggle('is-hidden', !visible);
         entry.lastVisible = visible;
@@ -447,20 +445,27 @@ export function createHud(): HudController {
       }
 
       // 目标
-      writeObjective(snapshot.objective, snapshot.objectiveDetail);
+      const tracked = snapshot.tracked;
+      if (tracked?.task) {
+        const meters = Math.round(Math.hypot(tracked.task.target.x - snapshot.player.x, tracked.task.target.z - snapshot.player.z));
+        writeObjective(`${tracked.label} · ${meters} m`, tracked.task.hint);
+      } else {
+        writeObjective(snapshot.objective, snapshot.objectiveDetail);
+      }
 
       // 指南针
-      updateCompass(snapshot.compassYaw, snapshot.markers, snapshot.player);
+      updateCompass(snapshot.compassYaw, snapshot.markers, snapshot.player, tracked);
 
       // 交互提示
-      if (snapshot.prompt !== lastPrompt) {
-        if (snapshot.prompt) {
-          promptBox.textContent = snapshot.prompt;
+      const prompt = snapshot.prompt ?? (snapshot.freeLookHint ? '点击画面恢复鼠标视角，或按住右键拖动' : null);
+      if (prompt !== lastPrompt) {
+        if (prompt) {
+          promptBox.textContent = prompt;
           promptBox.classList.add('is-on');
         } else {
           promptBox.classList.remove('is-on');
         }
-        lastPrompt = snapshot.prompt;
+        lastPrompt = prompt;
       }
 
       // 时钟与天气
@@ -530,17 +535,6 @@ export function createHud(): HudController {
       }
       tutorialBox.hidden = false;
       tutorialBox.classList.add('is-on');
-    },
-
-    setCinematic(text: string | null): void {
-      if (!text) {
-        cinematicBox.hidden = true;
-        cinematicBox.classList.remove('is-on');
-        return;
-      }
-      if (cinematicBox.textContent !== text) cinematicBox.textContent = text;
-      cinematicBox.hidden = false;
-      cinematicBox.classList.add('is-on');
     },
 
     setPerf(snapshot: PerfSnapshot | null): void {

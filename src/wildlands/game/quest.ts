@@ -32,16 +32,20 @@ export interface QuestHandle {
   readonly crystals: Record<CrystalId, boolean>;
   readonly prompt: string | null;
   readonly markers: MapMarker[];
+  readonly tracked: MapMarker | null;
+  track(id: string | null): MapMarker | null;
   readonly objective: string;
   readonly objectiveDetail: string;
   readonly ended: boolean;
   update(dt: number, time: number, input: InputState, active: boolean): void;
   onPropsEvent(kind: PropsEventKind, x: number, y: number, z: number, value?: number): void;
   /** 读档：还原已获得的晶石与通关状态。 */
-  restore(crystals: Record<CrystalId, boolean>, ended: boolean): void;
+  restore(crystals: Record<CrystalId, boolean>, ended: boolean, trackedId?: string | null): void;
   /** 重新开始时还原任务状态。 */
   reset(): void;
 }
+
+const CRYSTAL_IDS: CrystalId[] = ['wind', 'earth', 'water'];
 
 const CRYSTAL_NAME: Record<CrystalId, string> = {
   wind: '风之晶石',
@@ -77,7 +81,7 @@ interface Hint {
 }
 
 const HINTS: Record<string, Hint> = {
-  move: { id: 'move', text: 'WASD 移动 · 鼠标转动视角 · Shift 奔跑 · 空格 跳跃', seconds: 9 },
+  move: { id: 'move', text: 'WASD 移动 · 鼠标转动视角 · Shift 奔跑 · 空格 跳跃 · M 任务地图', seconds: 9 },
   glide: { id: 'glide', text: '从高处跃下，空中再按 空格 展开滑翔伞', seconds: 8 },
   climb: { id: 'climb', text: '朝岩壁或石柱走过去就能攀爬 · 攀爬消耗体力', seconds: 8 },
   swim: { id: 'swim', text: '游泳会消耗体力 · 体力耗尽会溺水', seconds: 7 },
@@ -108,6 +112,12 @@ export function createQuest(host: QuestHost): QuestHandle {
   let fireHintShown = false;
 
   const markers: MapMarker[] = [];
+  let tracked: MapMarker | null = null;
+
+  function track(id: string | null): MapMarker | null {
+    tracked = markers.find(m => m.id === id && m.task?.status === 'available') ?? null;
+    return tracked;
+  }
 
   function crystalCount(): number {
     return (crystals.wind ? 1 : 0) + (crystals.earth ? 1 : 0) + (crystals.water ? 1 : 0);
@@ -122,14 +132,54 @@ export function createQuest(host: QuestHost): QuestHandle {
   }
 
   function refreshMarkers(): void {
+    const previous = tracked?.id;
     markers.length = 0;
-    (Object.keys(crystals) as CrystalId[]).forEach((id) => {
+    CRYSTAL_IDS.forEach((id) => {
       const p = props.crystals[id].position;
-      markers.push({ id: `crystal-${id}`, x: p.x, z: p.z, kind: 'crystal', label: CRYSTAL_NAME[id], collected: crystals[id] });
+      let target: { x: number; z: number } = p;
+      let hint = '前往祭坛，按 E 取下晶石。';
+      if (crystals[id]) {
+        hint = '已取得晶石。';
+      } else if (id === 'wind') {
+        hint = '借东侧山脊的上升气流滑向台顶，也可以点燃台脚的干草起飞。';
+      } else if (id === 'earth' && props.earthGate.open === 0) {
+        target = props.plates.earthA.pressed ? props.plates.earthB : props.plates.earthA;
+        hint = '把两块滚石分别推上压力板，让机关门开启。';
+      } else if (id === 'water' && props.fireRing.lit) {
+        target = props.plates.sluice;
+        hint = '渡过镜湖，把岛上的滚石推上水闸压力板，浇灭火环。';
+      } else if (id === 'water' && !props.bramble.gone) {
+        target = props.bramble;
+        hint = '用火把烧掉堵住入口的荆棘，再进入祭坛。';
+      }
+      markers.push({
+        id: `crystal-${id}`, x: p.x, z: p.z,
+        kind: 'crystal', label: CRYSTAL_NAME[id], collected: crystals[id],
+        task: { status: crystals[id] ? 'done' : 'available', target, hint },
+      });
     });
-    markers.push({ id: 'temple', x: props.temple.door.x, z: props.temple.door.z, kind: 'temple', label: '风之神庙' });
+    const temple = props.temple;
+    const socket = CRYSTAL_IDS.findIndex(id => crystals[id] && !temple.inserted[id]);
+    const inserted = CRYSTAL_IDS.filter(id => temple.inserted[id]).length;
+    let task: NonNullable<MapMarker['task']>;
+    if (ended) {
+      task = { status: 'done', target: temple.altar, hint: '中央祭坛已唤醒，可以继续探索荒野。' };
+    } else if (inserted === 3) {
+      task = { status: 'available', target: temple.altar, hint: '三颗晶石已归位。门开启后进入神庙，按 E 唤醒中央祭坛。' };
+    } else if (socket >= 0) {
+      task = { status: 'available', target: temple.sockets[socket],
+        hint: `在庭前石座按 E 嵌入${CRYSTAL_NAME[CRYSTAL_IDS[socket]]}（已归位 ${inserted}/3）。` };
+    } else {
+      const hint = inserted ? `已有 ${inserted}/3 颗晶石归位，继续寻找剩余晶石。` : '先取一颗元素晶石，带到庭前对应的石座。';
+      task = { status: 'locked', target: temple.door, hint };
+    }
+    markers.push({ id: 'temple', x: temple.door.x, z: temple.door.z, kind: 'temple', label: '风之神庙', task });
     for (const r of props.runes) {
       if (r.found) markers.push({ id: `rune-${r.id}`, x: r.x, z: r.z, kind: 'landmark', label: '符文石' });
+    }
+    if (previous && !track(previous)) {
+      const next = markers.find(m => m.task?.status === 'available');
+      track(next?.id ?? null);
     }
   }
   refreshMarkers();
@@ -138,7 +188,7 @@ export function createQuest(host: QuestHost): QuestHandle {
 
   const interactables: Interactable[] = [];
 
-  (Object.keys(crystals) as CrystalId[]).forEach((id) => {
+  CRYSTAL_IDS.forEach((id) => {
     const site = props.crystals[id];
     interactables.push({
       x: site.position.x,
@@ -160,7 +210,7 @@ export function createQuest(host: QuestHost): QuestHandle {
     });
   });
 
-  (['wind', 'earth', 'water'] as CrystalId[]).forEach((id, i) => {
+  CRYSTAL_IDS.forEach((id, i) => {
     const s = props.temple.sockets[i];
     interactables.push({
       x: s.x,
@@ -176,7 +226,7 @@ export function createQuest(host: QuestHost): QuestHandle {
         }
         player.playInteract();
         props.insertCrystal(id);
-        const left = (['wind', 'earth', 'water'] as CrystalId[]).filter((k) => !props.temple.inserted[k]).length;
+        const left = CRYSTAL_IDS.filter((k) => !props.temple.inserted[k]).length;
         ui.notify(left === 0 ? '三颗晶石归位 · 神庙正在苏醒' : `${CRYSTAL_NAME[id]}已嵌入石座`, 'good');
       },
     });
@@ -198,6 +248,7 @@ export function createQuest(host: QuestHost): QuestHandle {
       host.playCinematic('ending', () => {
         awakening = false;
         ended = true;
+        refreshMarkers();
         ui.showEnding(host.stats());
       });
     },
@@ -307,7 +358,7 @@ export function createQuest(host: QuestHost): QuestHandle {
     if (ended) return ['风已苏醒', '这片荒野仍属于你 · 继续自由探索吧'];
     const n = crystalCount();
     if (props.temple.ready) return ['进入神庙，唤醒中央祭坛', '风在门后等待'];
-    const inserted = (['wind', 'earth', 'water'] as CrystalId[]).filter((k) => props.temple.inserted[k]).length;
+    const inserted = CRYSTAL_IDS.filter((k) => props.temple.inserted[k]).length;
     if (inserted === 3) return ['神庙的大门正在开启', ''];
     if (n === 3) return ['前往风之神庙，把晶石嵌入庭前的石座', `已嵌入 ${inserted}/3`];
     const left: string[] = [];
@@ -327,6 +378,10 @@ export function createQuest(host: QuestHost): QuestHandle {
     get markers() {
       return markers;
     },
+    get tracked() {
+      return tracked;
+    },
+    track,
     get objective() {
       return objectiveText()[0];
     },
@@ -347,6 +402,7 @@ export function createQuest(host: QuestHost): QuestHandle {
     },
 
     onPropsEvent(kind, x, y, z, value = 0) {
+      if (['plate-on', 'plate-off', 'gate-open', 'ring-out', 'bramble-burnt', 'crystal-insert'].includes(kind)) refreshMarkers();
       const sfx = (name: SfxName, gain = 1): void => audio.play(name, { x, y, z, gain });
       switch (kind) {
         case 'plate-on':
@@ -417,12 +473,13 @@ export function createQuest(host: QuestHost): QuestHandle {
       }
     },
 
-    restore(saved, wasEnded) {
-      (Object.keys(crystals) as CrystalId[]).forEach((id) => {
+    restore(saved, wasEnded, trackedId) {
+      CRYSTAL_IDS.forEach((id) => {
         crystals[id] = saved[id] === true;
       });
       ended = wasEnded;
       refreshMarkers();
+      track(trackedId ?? null);
     },
 
     reset() {
@@ -430,6 +487,7 @@ export function createQuest(host: QuestHost): QuestHandle {
       crystals.earth = false;
       crystals.water = false;
       ended = false;
+      tracked = null;
       awakening = false;
       prompt = null;
       playTime = 0;

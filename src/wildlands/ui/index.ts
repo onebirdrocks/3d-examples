@@ -34,18 +34,23 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
   const settings: GameSettings = { ...initialSettings };
 
   const hud = createHud();
-  const map = createMapView();
+  const map = createMapView(id => {
+    if (!lastSnapshot) return;
+    lastSnapshot.tracked = handlers.onTrackQuest(id);
+    map.render(lastSnapshot);
+  }, () => closeTopModal(true));
 
   const menus = createMenus(
     {
       onStart: () => handlers.onStart(),
-      onResume: () => closePause(),
+      onResume: () => closePause(true),
       onRestart: () => handlers.onRestart(),
       onQuitToTitle: () => handlers.onQuitToTitle(),
       onSelectEquipment: (kind) => selectEquipment(kind),
       onOpenSettings: () => openSettings(),
+      onOpenMap: () => api.toggleMap(),
       onCloseModal: () => {
-        closeTopModal();
+        closeTopModal(true);
       },
       onSettingsChange: (next) => {
         Object.assign(settings, next);
@@ -57,9 +62,12 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
   menus.registerPanel('map', map.panel);
 
   const root = el('div', 'wl-root');
+  const subtitles = el('div', 'wl-cinematic');
+  subtitles.hidden = true;
   root.appendChild(menus.loadingRoot);
   root.appendChild(menus.titleRoot);
   root.appendChild(hud.root);
+  root.appendChild(subtitles);
   root.appendChild(menus.modalLayer);
 
   /* ---------------- 模态框栈 ---------------- */
@@ -78,11 +86,11 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
     return menus.panels.get(kind);
   }
 
-  function syncStack(): void {
+  function syncStack(resumeMouseLook = false): void {
     const top = topModal();
     for (const kind of MODAL_KINDS) {
       if (kind === 'title') {
-        menus.setTitleVisible(stack.includes('title'));
+        menus.setTitleVisible(top === 'title');
         continue;
       }
       menus.setPanelVisible(kind, kind === top);
@@ -90,7 +98,7 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
     menus.modalLayer.classList.toggle('is-open', stack.length > 0);
     if (reportedModal !== top) {
       reportedModal = top;
-      handlers.onModalChange(top);
+      handlers.onModalChange(top, top === null && resumeMouseLook);
     }
     const active = top ? panelOf(top) : undefined;
     if (active) {
@@ -108,16 +116,16 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
     syncStack();
   }
 
-  function removeModal(kind: ModalKind): void {
+  function removeModal(kind: ModalKind, resumeMouseLook = false): void {
     const index = stack.indexOf(kind);
     if (index < 0) return;
     stack.splice(index, 1);
-    syncStack();
+    syncStack(resumeMouseLook);
   }
 
-  function closePause(): void {
+  function closePause(resumeMouseLook = false): void {
     if (!stack.includes('pause')) return;
-    removeModal('pause');
+    removeModal('pause', resumeMouseLook);
     handlers.onResume();
   }
 
@@ -132,15 +140,15 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
   }
 
   /** 关闭最上层模态框；返回是否真的关闭了东西。 */
-  function closeTopModal(): boolean {
+  function closeTopModal(resumeMouseLook = false): boolean {
     const top = topModal();
     if (!top) return false;
-    if (top === 'death') return false;
+    if (top === 'title' || top === 'death') return false;
     if (top === 'pause') {
-      closePause();
+      closePause(resumeMouseLook);
       return true;
     }
-    removeModal(top);
+    removeModal(top, resumeMouseLook);
     return true;
   }
 
@@ -150,6 +158,26 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
     const top = topModal();
     if (!top) return;
 
+    if ((top === 'map' && event.code === 'KeyM') ||
+        (top === 'inventory' && (event.code === 'KeyI' || event.code === 'Tab' && !event.shiftKey))) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) closeTopModal(true);
+      return;
+    }
+    if (top === 'map' && event.key === 'Tab') {
+      const buttons = focusables(map.panel);
+      const first = buttons[0];
+      const last = buttons[buttons.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+      return;
+    }
     if (top === 'inventory' && (event.key === '1' || event.key === '2')) {
       event.preventDefault();
       event.stopPropagation();
@@ -212,7 +240,7 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
       lastSnapshot = snapshot;
       hud.update(dt, snapshot);
       if (topModal() === 'map') {
-        map.render(snapshot.markers, snapshot.player);
+        map.render(snapshot);
       }
     },
 
@@ -229,7 +257,9 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
     },
 
     setCinematic(text: string | null): void {
-      hud.setCinematic(text);
+      if (text && subtitles.textContent !== text) subtitles.textContent = text;
+      subtitles.hidden = !text;
+      subtitles.classList.toggle('is-on', Boolean(text));
     },
 
     togglePause(): void {
@@ -256,6 +286,7 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
       if (stack.includes('map')) {
         removeModal('map');
       } else {
+        if (lastSnapshot) map.render(lastSnapshot);
         pushModal('map');
       }
     },
@@ -264,9 +295,7 @@ export function createUI(handlers: UIHandlers, initialSettings: GameSettings): U
       openSettings();
     },
 
-    closeTopModal(): boolean {
-      return closeTopModal();
-    },
+    closeTopModal,
 
     showDeath(reason: string): void {
       menus.setDeathReason(reason);

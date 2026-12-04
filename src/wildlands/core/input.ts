@@ -22,6 +22,7 @@ export interface InputState {
   /** 本帧累积的鼠标位移（像素） */
   mouseDX: number;
   mouseDY: number;
+  /** 本帧垂直滚动量，统一为 CSS 像素。 */
   wheel: number;
   pointerLocked: boolean;
   /** 任意键按下（用于「按任意键继续」） */
@@ -30,10 +31,11 @@ export interface InputState {
 
 export interface InputHandle {
   readonly state: InputState;
+  readonly needsLookHint: boolean;
+  readonly hadLockOnBlur: boolean;
   /** 每帧末尾调用，清除边沿状态。 */
   update(): void;
   requestLock(): void;
-  exitLock(): void;
   /** 为 false 时忽略游戏按键（标题界面、暂停等）。 */
   setEnabled(v: boolean): void;
   /** 模拟输入（自动化测试用）。 */
@@ -44,15 +46,19 @@ export interface InputHandle {
 
 const PREVENT = new Set(['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
-export function createInput(canvas: HTMLCanvasElement): InputHandle {
+export function createInput(canvas: HTMLCanvasElement, onInputReset?: () => void): InputHandle {
   const keys = new Set<string>();
   const pressed = new Set<string>();
   let mouseDX = 0;
   let mouseDY = 0;
   let wheel = 0;
   let attackHeld = false;
-  let rightHeld = false;
-  let locked = false;
+  let attackClicks = 0;
+  let dragOrigin: { x: number; y: number } | null = null;
+  let capturedPointer: number | null = null;
+  let usedDragLook = false;
+  let wantsLock = false;
+  let hadLockOnBlur = false;
   let anyPressed = false;
   /** 为 false 时忽略游戏按键（例如标题界面）。 */
   let enabled = true;
@@ -78,7 +84,8 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
   };
 
   function onKeyDown(e: KeyboardEvent): void {
-    if (PREVENT.has(e.code)) e.preventDefault();
+    if (e.code === 'Escape') wantsLock = false;
+    if (enabled && PREVENT.has(e.code)) e.preventDefault();
     if (e.repeat) return;
     anyPressed = true;
     if (!enabled) return;
@@ -89,10 +96,50 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
     keys.delete(e.code);
   }
   function onMouseMove(e: MouseEvent): void {
-    if (locked || rightHeld) {
-      mouseDX += e.movementX;
-      mouseDY += e.movementY;
+    if (!enabled) return;
+    if (wantsLock && document.pointerLockElement === canvas) {
+      mouseDX += e.movementX || 0;
+      mouseDY += e.movementY || 0;
+    } else if (dragOrigin) {
+      if (!(e.buttons & 2)) {
+        endDrag();
+        return;
+      }
+      const dx = e.clientX - dragOrigin.x;
+      const dy = e.clientY - dragOrigin.y;
+      mouseDX += dx;
+      mouseDY += dy;
+      if (dx || dy) usedDragLook = true;
+      dragOrigin.x = e.clientX;
+      dragOrigin.y = e.clientY;
     }
+  }
+  function onPointerDown(e: PointerEvent): void {
+    if (!enabled || e.pointerType !== 'mouse' || e.button !== 2 || document.pointerLockElement) return;
+    // 让鼠标在拖出画布后仍能把移动和松开事件送回来。
+    if (canvas.setPointerCapture) {
+      try {
+        canvas.setPointerCapture(e.pointerId);
+        capturedPointer = e.pointerId;
+      } catch {
+        /* 鼠标已离开此文档时继续使用窗口的移动、松开事件。 */
+      }
+    }
+  }
+  function endDrag(): void {
+    dragOrigin = null;
+    if (capturedPointer !== null && canvas.hasPointerCapture(capturedPointer)) {
+      canvas.releasePointerCapture(capturedPointer);
+    }
+    capturedPointer = null;
+  }
+  function onCaptureLost(e: PointerEvent): void {
+    if (e.pointerId === capturedPointer) endDrag();
+  }
+  function onPointerCancel(e: PointerEvent): void {
+    if (e.pointerType !== 'mouse') return;
+    attackHeld = false;
+    endDrag();
   }
   function onMouseDown(e: MouseEvent): void {
     if (e.target !== canvas) return;
@@ -100,27 +147,69 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
     if (!enabled) return;
     if (e.button === 0) {
       attackHeld = true;
-      pressed.add('Mouse0');
-    } else if (e.button === 2) {
-      rightHeld = true;
+      attackClicks = Math.min(2, attackClicks + 1);
+      requestLock();
+    } else if (e.button === 2 && !document.pointerLockElement) {
+      wantsLock = false;
+      dragOrigin = { x: e.clientX, y: e.clientY };
     }
   }
   function onMouseUp(e: MouseEvent): void {
     if (e.button === 0) attackHeld = false;
-    else if (e.button === 2) rightHeld = false;
+    else if (e.button === 2) endDrag();
   }
   function onWheel(e: WheelEvent): void {
-    if (e.target !== canvas) return;
-    wheel += Math.sign(e.deltaY);
+    if (!enabled || e.target !== canvas || e.ctrlKey) return;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1;
+    // 触控板保留小幅滚动；单次翻页也只推进一小段镜头。
+    wheel += Math.max(-160, Math.min(160, e.deltaY * unit));
+  }
+  function requestLock(): void {
+    if (!enabled || document.hidden || !canvas.requestPointerLock) return;
+    const owner = document.pointerLockElement;
+    if (owner && (owner !== canvas || wantsLock)) return;
+    if (!owner) state.pointerLocked = false;
+    wantsLock = true;
+    try {
+      // 较早的 Safari 返回 void。申请被拒时仍可直接右键拖动，下次左键可重试。
+      canvas.requestPointerLock()?.catch(() => {});
+    } catch {
+      /* 浏览器可能同步拒绝指针锁定。 */
+    }
   }
   function onLockChange(): void {
-    locked = document.pointerLockElement === canvas;
-    state.pointerLocked = locked;
+    const ownsLock = document.pointerLockElement === canvas;
+    if (ownsLock && !wantsLock) {
+      // 申请未完成时已打开菜单、切出窗口或按 Esc。
+      document.exitPointerLock();
+    } else if (ownsLock) {
+      endDrag();
+      usedDragLook = false;
+    } else if (state.pointerLocked) {
+      wantsLock = false;
+    }
+    state.pointerLocked = ownsLock && wantsLock;
+  }
+  function resetInput(): void {
+    wantsLock = false;
+    usedDragLook = false;
+    state.pointerLocked = false;
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    keys.clear();
+    pressed.clear();
+    anyPressed = false;
+    attackClicks = 0;
+    attackHeld = false;
+    endDrag();
+    mouseDX = mouseDY = wheel = 0;
+    onInputReset?.();
   }
   function onBlur(): void {
-    keys.clear();
-    attackHeld = false;
-    rightHeld = false;
+    hadLockOnBlur ||= wantsLock && document.pointerLockElement === canvas;
+    resetInput();
+  }
+  function onFocus(): void {
+    hadLockOnBlur = false;
   }
   function onContext(e: Event): void {
     e.preventDefault();
@@ -131,13 +220,23 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
   window.addEventListener('mousemove', onMouseMove);
   window.addEventListener('mousedown', onMouseDown);
   window.addEventListener('mouseup', onMouseUp);
+  window.addEventListener('pointercancel', onPointerCancel);
   window.addEventListener('wheel', onWheel, { passive: true });
   window.addEventListener('blur', onBlur);
+  window.addEventListener('focus', onFocus);
   document.addEventListener('pointerlockchange', onLockChange);
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('lostpointercapture', onCaptureLost);
   canvas.addEventListener('contextmenu', onContext);
 
   return {
     state,
+    get needsLookHint() {
+      return !state.pointerLocked && !usedDragLook;
+    },
+    get hadLockOnBlur() {
+      return hadLockOnBlur;
+    },
     update() {
       const k = (c: string): boolean => keys.has(c);
       state.moveX = (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0);
@@ -146,7 +245,8 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
       state.jumpHeld = k('Space');
       state.jumpPressed = pressed.has('Space');
       state.interactPressed = pressed.has('KeyE') || pressed.has('KeyF');
-      state.attackPressed = pressed.has('Mouse0');
+      state.attackPressed = attackClicks > 0 || pressed.has('Mouse0');
+      if (attackClicks > 0) attackClicks--;
       state.attackHeld = attackHeld;
       state.equipPressed = pressed.has('KeyQ');
       state.inventoryPressed = pressed.has('Tab') || pressed.has('KeyI');
@@ -162,25 +262,12 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
       wheel = 0;
       anyPressed = false;
     },
-    requestLock() {
-      if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
-        try {
-          const p = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
-          if (p && typeof p.catch === 'function') p.catch(() => undefined);
-        } catch {
-          /* 指针锁定失败时退回右键拖拽 */
-        }
-      }
-    },
-    exitLock() {
-      if (document.pointerLockElement === canvas) document.exitPointerLock();
-    },
+    requestLock,
     setEnabled(v: boolean) {
       enabled = v;
       if (!v) {
-        keys.clear();
-        attackHeld = false;
-        rightHeld = false;
+        hadLockOnBlur = false;
+        resetInput();
       }
     },
     setKey(code: string, down: boolean) {
@@ -200,9 +287,13 @@ export function createInput(canvas: HTMLCanvasElement): InputHandle {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('pointerlockchange', onLockChange);
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('lostpointercapture', onCaptureLost);
       canvas.removeEventListener('contextmenu', onContext);
     },
   };

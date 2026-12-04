@@ -1,7 +1,7 @@
 /**
  * 全图模态框：绘制俯视底图 + 地标标记 + 玩家箭头。
  */
-import type { MapMarker } from '../types';
+import type { HudSnapshot, MapMarker } from '../types';
 import { el } from './dom';
 import { MARKER_COLOR, MARKER_LABEL } from './icons';
 
@@ -11,35 +11,45 @@ export interface MapView {
   panel: HTMLElement;
   canvas: HTMLCanvasElement;
   setBaseImage(source: HTMLCanvasElement, worldSize: number): void;
-  render(markers: MapMarker[], player: { x: number; z: number; yaw: number }): void;
+  render(snapshot: HudSnapshot): void;
 }
 
-export function createMapView(): MapView {
+export function createMapView(onTrack: (id: string | null) => void, onClose: () => void): MapView {
   const panel = el('section', 'wl-modal wl-modal--map');
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
-  panel.setAttribute('aria-label', '荒野全图');
+  panel.setAttribute('aria-label', '任务地图');
   panel.hidden = true;
 
   const head = el('header', 'wl-modal__head');
-  const title = el('h2', 'wl-modal__title', '荒野全图');
-  const hint = el('p', 'wl-modal__hint', '按 M 或 Esc 关闭');
+  const title = el('h2', 'wl-modal__title', '任务地图');
+  const close = el('button', 'wl-map__close', '关闭地图');
+  close.type = 'button';
+  close.addEventListener('click', onClose);
   head.appendChild(title);
-  head.appendChild(hint);
+  head.appendChild(close);
   panel.appendChild(head);
 
+  const layout = el('div', 'wl-map__layout');
+  panel.appendChild(layout);
   const stage = el('div', 'wl-map__stage');
   const canvas = el('canvas', 'wl-map__canvas');
   canvas.width = CANVAS_SIZE;
   canvas.height = CANVAS_SIZE;
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', '荒野地形、玩家朝向与任务位置');
   stage.appendChild(canvas);
-  panel.appendChild(stage);
+  layout.appendChild(stage);
+  const journal = el('section', 'wl-map__journal');
+  const progress = el('h3', 'wl-map__progress');
+  const taskList = el('div', 'wl-map__tasks');
+  journal.append(progress, el('p', 'wl-map__help', '选择任务后，金色虚线指向下一步。关图后可跟随指南针。'), taskList);
+  layout.appendChild(journal);
 
   const legend = el('ul', 'wl-map__legend');
   const legendItems: Array<[MapMarker['kind'], string]> = [
     ['crystal', '晶石'],
     ['temple', '神庙'],
-    ['trial', '试炼'],
     ['landmark', '地标'],
   ];
   for (const [kind, label] of legendItems) {
@@ -55,12 +65,12 @@ export function createMapView(): MapView {
   playerItem.appendChild(playerDot);
   playerItem.appendChild(el('span', undefined, '你'));
   legend.appendChild(playerItem);
-  panel.appendChild(legend);
+  stage.appendChild(legend);
 
   const ctx = canvas.getContext('2d');
   let base: HTMLCanvasElement | null = null;
   let worldSize = 1000;
-  let lastKey = '';
+  let visibleMarkers: MapMarker[] = [];
 
   function worldToMap(x: number, z: number): { x: number; y: number } {
     const half = worldSize / 2;
@@ -70,10 +80,28 @@ export function createMapView(): MapView {
     };
   }
 
+  canvas.addEventListener('click', event => {
+    const bounds = canvas.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) * CANVAS_SIZE / bounds.width;
+    const y = (event.clientY - bounds.top) * CANVAS_SIZE / bounds.height;
+    let nearest: MapMarker | undefined;
+    let radius = 16 * CANVAS_SIZE / bounds.width;
+    for (const marker of visibleMarkers) {
+      if (marker.task?.status !== 'available') continue;
+      const point = worldToMap(marker.x, marker.z);
+      const distance = Math.hypot(point.x - x, point.y - y);
+      if (distance <= radius) {
+        nearest = marker;
+        radius = distance;
+      }
+    }
+    if (nearest) onTrack(nearest.id);
+  });
+
   function drawMarker(c: CanvasRenderingContext2D, marker: MapMarker): void {
     const p = worldToMap(marker.x, marker.z);
     const color = MARKER_COLOR[marker.kind];
-    const dim = marker.kind === 'crystal' && marker.collected;
+    const dim = marker.task && marker.task.status !== 'available';
     const alpha = dim ? 0.32 : 1;
 
     c.save();
@@ -165,17 +193,29 @@ export function createMapView(): MapView {
     c.restore();
   }
 
-  function render(markers: MapMarker[], player: { x: number; z: number; yaw: number }): void {
+  function render({markers, player, tracked, crystals}: HudSnapshot): void {
+    visibleMarkers = markers;
+    progress.textContent = `元素晶石 · ${Object.values(crystals).filter(Boolean).length}/3`;
+    const focused = document.activeElement;
+    const focusId = focused instanceof HTMLElement && taskList.contains(focused) ? focused.dataset.id : null;
+    taskList.replaceChildren();
+    for (const marker of markers) {
+      const task = marker.task;
+      if (!task) continue;
+      const selected = marker.id === tracked?.id;
+      const row = el('button', 'wl-map__task');
+      row.type = 'button';
+      row.dataset.id = marker.id;
+      row.disabled = task.status !== 'available';
+      row.setAttribute('aria-pressed', String(selected));
+      const distance = Math.round(Math.hypot(task.target.x - player.x, task.target.z - player.z));
+      const state = task.status === 'done' ? '已完成' : task.status === 'locked' ? '待解锁' : selected ? `追踪中 · ${distance} m` : `${distance} m`;
+      row.append(el('strong', undefined, marker.label), el('span', 'wl-map__state', state), el('span', 'wl-map__step', task.hint));
+      row.addEventListener('click', () => onTrack(selected ? null : marker.id));
+      taskList.appendChild(row);
+      if (focusId === marker.id && !row.disabled) row.focus({ preventScroll: true });
+    }
     if (!ctx) return;
-    const key = [
-      markers.length,
-      player.x.toFixed(2),
-      player.z.toFixed(2),
-      player.yaw.toFixed(3),
-      markers.map((m) => `${m.id}:${m.collected ? 1 : 0}:${m.x.toFixed(1)}:${m.z.toFixed(1)}`).join('|'),
-    ].join('#');
-    if (key === lastKey) return;
-    lastKey = key;
 
     ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
     ctx.fillStyle = '#0c1219';
@@ -209,6 +249,23 @@ export function createMapView(): MapView {
     }
 
     for (const marker of markers) drawMarker(ctx, marker);
+    if (tracked?.task) {
+      const from = worldToMap(player.x, player.z);
+      const to = worldToMap(tracked.task.target.x, tracked.task.target.z);
+      ctx.save();
+      ctx.strokeStyle = '#ffdc87';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 6]);
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(to.x, to.y, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     drawPlayer(ctx, player);
 
     // 边框
@@ -225,8 +282,6 @@ export function createMapView(): MapView {
     setBaseImage(source: HTMLCanvasElement, size: number): void {
       base = source;
       worldSize = Math.max(size, 1);
-      lastKey = '';
-      render([], { x: 0, z: 0, yaw: 0 });
     },
     render,
   };

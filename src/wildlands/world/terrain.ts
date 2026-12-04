@@ -544,18 +544,22 @@ float hash12(vec2 p) {
   p3 += dot(p3, p3.yzx + 33.33);
   return fract((p3.x + p3.y) * p3.z);
 }
-float vnoise(vec2 p) {
+// 值噪声及对两个坐标的解析梯度，共用四个格点。法线不会随相机视角或三角形边界跳变。
+vec3 noiseField(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+  vec2 w = f * f * (3.0 - 2.0 * f);
+  vec2 dw = 6.0 * f * (1.0 - f);
+  float a = hash12(i), b = hash12(i + vec2(1.0, 0.0));
+  float c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + vec2(1.0, 1.0));
+  float low = mix(a, b, w.x), high = mix(c, d, w.x);
+  return vec3(mix(low, high, w.y), dw.x * mix(b-a, d-c, w.y), dw.y * (high-low));
 }
-float fbm2(vec2 p) {
-  return vnoise(p) * 0.62 + vnoise(p * 2.3 + 7.1) * 0.38;
-}
-// 三平面噪声：陡峭岩壁上不会拉出竖向条纹
-float triNoise(vec3 p, vec3 bw, float s) {
-  return vnoise(p.zy * s) * bw.x + vnoise(p.xz * s) * bw.y + vnoise(p.xy * s) * bw.z;
+// 三平面投影，返回噪声和世界坐标的 XYZ 斜率。
+vec4 rockField(vec3 p, vec3 bw, float s) {
+  vec3 x = noiseField(p.zy * s), y = noiseField(p.xz * s), z = noiseField(p.xy * s);
+  vec3 slope = vec3(0.0, x.z, x.y) * bw.x + vec3(y.y, 0.0, y.z) * bw.y + vec3(z.y, z.z, 0.0) * bw.z;
+  return vec4(dot(vec3(x.x, y.x, z.x), bw), slope * s);
 }
 `;
 
@@ -566,12 +570,20 @@ vec4 aux = texture2D(uAuxTex, tuv);
 float burn = texture2D(uBurnTex, tuv).r;
 float camDist = length(cameraPosition - vWPos);
 float detailFade = 1.0 - smoothstep(45.0, 210.0, camDist);
+// 像素覆盖的地表长度随掠视角增大，近处斜坡也可能已经看不清最小的砂粒。
+float footprint = max(length(dFdx(vWPos)), length(dFdy(vWPos)));
+float soilFilter = detailFade * (1.0 - smoothstep(0.22, 0.68, footprint * 4.7));
+float chipFilter = detailFade * (1.0 - smoothstep(0.22, 0.68, footprint * 3.4));
+float grainFilter = detailFade * (1.0 - smoothstep(0.22, 0.68, footprint * 9.0));
 vec3 bw = abs(normalize(vWNormal));
 bw = bw * bw * bw * bw;
 bw /= (bw.x + bw.y + bw.z);
-float d1 = triNoise(vWPos, bw, 0.11);
-float d2 = mix(0.5, triNoise(vWPos + 13.0, bw, 0.9), 0.35 + 0.65 * detailFade);
-float d3 = mix(0.5, vnoise(vWPos.xz * 4.7), detailFade);
+vec4 land = rockField(vWPos, bw, 0.11);
+vec4 outcrop = rockField(vWPos + 13.0, bw, 0.9);
+float d1 = land.x;
+float d2 = mix(0.5, outcrop.x, 0.35 + 0.65 * detailFade);
+vec3 soil = noiseField(vWPos.xz * 4.7);
+float d3 = mix(0.5, soil.x, soilFilter);
 
 vec3 grassCol = mix(uGrassB, uGrassA, aux.a);
 grassCol = mix(grassCol, uGrassDry, smoothstep(0.55, 0.9, d1) * 0.45);
@@ -582,21 +594,34 @@ rockCol = mix(rockCol, uRockWarm, aux.b * 0.7);
 rockCol *= mix(vec3(0.82, 0.9, 0.72), vec3(1.0), smoothstep(26.0, 120.0, vWPos.y));
 float strata = sin(vWPos.y * 0.85 + d1 * 5.0) * 0.5 + 0.5;
 rockCol *= 0.86 + 0.22 * strata;
-// 近看岩壁（攀爬时满屏都是它）：加一层 30 cm 的颗粒、11 cm 的细纹和沿噪声等值线的裂纹，
-// 远处随 detailFade 淡出，不影响远景
-float d4 = triNoise(vWPos + 31.0, bw, 3.4);
-float d5 = triNoise(vWPos + 57.0, bw, 9.0);
-rockCol *= 0.88 + 0.24 * mix(0.5, d4, detailFade);
-rockCol *= 0.92 + 0.16 * mix(0.5, d5, detailFade);
-rockCol *= 1.0 - 0.38 * smoothstep(0.035, 0.0, abs(d4 - 0.5)) * detailFade;
-rockCol *= 1.0 - 0.16 * (sin(vWPos.y * 4.2 + d4 * 3.0) * 0.5 + 0.5) * detailFade;
+// 同一组岩片、细粒和节理也用来决定光照法线。
+vec4 chip = rockField(vWPos + 31.0, bw, 3.4);
+vec4 grain = rockField(vWPos + 57.0, bw, 9.0);
+float d4 = chip.x, d5 = grain.x;
+rockCol *= 1.0 + 0.24 * (d4 - 0.5) * chipFilter;
+rockCol *= 1.0 + 0.16 * (d5 - 0.5) * grainFilter;
+// 裂隙沿略有倾角的沉积层断续出现。先对连续层位求像素宽度，跨过相邻岩层时也能稳定滤波。
+float bedPhase = dot(vWPos, vec3(0.12, 0.97, -0.08)) + 0.91 * d1 + 0.24 * d2 + 0.035 * d4;
+float seamOffset = fract(bedPhase + 0.5) - 0.5;
+float seamDistance = abs(seamOffset);
+float seamExposure = smoothstep(0.36, 0.64, 0.72 * d2 + 0.28 * d4);
+float crackWidth = max(0.032, fwidth(bedPhase));
+float crack = (1.0 - smoothstep(0.0, crackWidth, seamDistance)) * (0.032 / crackWidth) * seamExposure;
+rockCol *= 1.0 - 0.28 * crack * chipFilter;
+float bedding = cos(6.2831853 * bedPhase) * 0.5 + 0.5;
+rockCol *= 1.0 - 0.16 * bedding * chipFilter;
 vec3 sandCol = uSand * (0.9 + 0.16 * d3);
 vec3 snowCol = uSnow * (0.93 + 0.09 * d2);
 
 vec3 albedo = grassCol;
 albedo = mix(albedo, forestCol, bio.a * 0.88);
 albedo = mix(albedo, sandCol, bio.g);
-albedo = mix(albedo, rockCol, bio.b);
+// 在已烘焙的草岩交界处露出零散的土与碎石。纯草地、整面岩壁及远景仍跟随原生态区权重。
+float contact = 4.0 * bio.b * (1.0 - bio.b);
+float rockWeight = saturate(bio.b + contact * (d4 - 0.5) * 1.25 * chipFilter);
+vec3 looseSoil = mix(uLitter, uRockB, 0.37) * (0.78 + 0.44 * d3);
+albedo = mix(albedo, looseSoil, contact * 0.56 * (1.0 - bio.g) * chipFilter);
+albedo = mix(albedo, rockCol, rockWeight);
 albedo = mix(albedo, snowCol, aux.r);
 albedo = mix(albedo, uBurn * (0.7 + 0.6 * d3), smoothstep(0.12, 0.7, burn));
 albedo *= mix(1.0, 0.7, uWet * (1.0 - aux.r));
@@ -609,14 +634,19 @@ roughnessFactor = mix(0.96, 0.42, uWet * (1.0 - aux.r));
 
 const FRAG_NORMAL = /* glsl */ `
 {
-  float e = 0.4;
-  float n0 = triNoise(vWPos, bw, 1.6);
-  float nx = triNoise(vWPos + vec3(e, 0.0, 0.0), bw, 1.6) - n0;
-  float ny = triNoise(vWPos + vec3(0.0, e, 0.0), bw, 1.6) - n0;
-  float nz = triNoise(vWPos + vec3(0.0, 0.0, e), bw, 1.6) - n0;
-  float strength = mix(0.14, 0.5, bio.b) * detailFade;
-  vec3 pert = vec3(nx, ny, nz) * strength;
-  normal = normalize(normal - (viewMatrix * vec4(pert, 0.0)).xyz);
+  // 一道张开的节理约 7 毫米深，凹槽向两侧圆滑过渡。这里只取已解析的世界空间斜率。
+  float across = saturate(seamDistance / 0.07);
+  float jointSlope = 0.6 * across * (1.0 - across) * sign(seamOffset) * seamExposure;
+  float bedSlope = 0.024 * 3.14159 * sin(6.2831853 * bedPhase);
+  vec3 bedDirection = vec3(0.12, 0.97, -0.08) + 0.91 * land.yzw
+    + 0.24 * (0.35 + 0.65 * detailFade) * outcrop.yzw + 0.035 * chip.yzw;
+  vec3 rockGradient = ((bedSlope + jointSlope) * bedDirection + 0.074 * chip.yzw) * chipFilter
+    + 0.015 * grain.yzw * grainFilter;
+  vec3 soilGradient = 0.021 * 4.7 * vec3(soil.y, 0.0, soil.z) * soilFilter;
+  vec3 gradient = mix(soilGradient, rockGradient, rockWeight) * (1.0 - aux.r);
+  vec3 worldNormal = normalize(vWNormal);
+  vec3 tangentSlope = gradient - worldNormal * dot(worldNormal, gradient);
+  normal = normalize(normal - mat3(viewMatrix) * tangentSlope);
 }
 `;
 
@@ -626,12 +656,14 @@ export function createTerrain(): TerrainHandle {
 
   const biomeTex = new THREE.DataTexture(biomeBytes, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
   biomeTex.magFilter = THREE.LinearFilter;
-  biomeTex.minFilter = THREE.LinearFilter;
+  biomeTex.minFilter = THREE.LinearMipmapLinearFilter;
+  biomeTex.generateMipmaps = true;
   biomeTex.wrapS = biomeTex.wrapT = THREE.ClampToEdgeWrapping;
   biomeTex.needsUpdate = true;
   const auxTex = new THREE.DataTexture(auxBytes, N, N, THREE.RGBAFormat, THREE.UnsignedByteType);
   auxTex.magFilter = THREE.LinearFilter;
-  auxTex.minFilter = THREE.LinearFilter;
+  auxTex.minFilter = THREE.LinearMipmapLinearFilter;
+  auxTex.generateMipmaps = true;
   auxTex.wrapS = auxTex.wrapT = THREE.ClampToEdgeWrapping;
   auxTex.needsUpdate = true;
 

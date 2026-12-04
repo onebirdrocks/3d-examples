@@ -49,7 +49,7 @@ function dim(hex: string, k: number): string {
 /** 压暗后的肤色：与身体模块（body.ts）完全一致。 */
 const SKIN = dim(PAL.skin, 0.58);
 const SKIN_SHADE = dim(PAL.skinShade, 0.58);
-const BLUSH = dim(PAL.blush, 0.58);
+const BLUSH = new THREE.Color(dim(PAL.blush, 0.58));
 /** 眼睛：眼白别过曝成纯白，虹膜保持青绿但压一档。 */
 const EYE_WHITE = dim(PAL.eyeWhite, 0.7);
 const IRIS_C = dim(PAL.iris, 0.8);
@@ -182,6 +182,13 @@ function segBump(px: number, py: number, ax: number, ay: number, bx: number, by:
   return Math.exp(-((d / r) * (d / r)));
 }
 
+/** 闭嘴时的唇缝，中央有轻微起伏，两端渐收。 */
+const MOUTH_HW = 0.0156;
+function mouthSeam(x: number): number {
+  const t = Math.min(1, Math.abs(x) / MOUTH_HW);
+  return 1.5672 + 0.0040 * t ** 1.8 + 0.0006 * Math.exp(-((t / 0.2) ** 2));
+}
+
 /**
  * 五官造成的正面起伏（沿 +z 方向，单位米）。
  * 眉弓、鼻梁、鼻尖、鼻翼、颧骨、嘴唇、下巴都在这里长出来。
@@ -201,17 +208,22 @@ function faceOffset(x: number, y: number): number {
   d -= 0.0026 * bump(x, y - 1.5875, 0.0088, 0.0055);
   // 鼻翼
   d += 0.0042 * bump(ax - 0.0112, y - 1.5925, 0.0068, 0.0062);
+  // 鼻孔缩入鼻翼下方，外侧沟槽把鼻翼从面颊中分开。
+  d -= 0.0025 * bump(ax - 0.0075, y - 1.5906, 0.0035, 0.0027);
+  d -= 0.0017 * bump(ax - 0.015, y - 1.5935, 0.0032, 0.0055);
   // 颧骨
   d += 0.0048 * bump(ax - 0.047, y - 1.6175, 0.021, 0.0145);
   // 嘴部的平面（人中到下巴之间比鼻子凹）
   d -= 0.0046 * bump(x, y - 1.5685, 0.0238, 0.0142);
-  // 上唇
-  d += 0.0029 * bump(x, y - 1.5735, 0.0142, 0.0046);
-  // 下唇
-  d += 0.0042 * bump(x, y - 1.5605, 0.0128, 0.0052);
+  // 上唇两处唇峰、下唇中央的凸面与二者间的唇缝。
+  const lipY = y - mouthSeam(x);
+  d += 0.0035 * bump(ax - 0.0055, lipY - 0.0032, 0.0074, 0.0034);
+  d += 0.0048 * bump(x, lipY + 0.0038, 0.012, 0.0042);
+  d -= 0.0012 * bump(x, lipY, 0.0135, 0.0016);
   // 下巴：宽一点的圆润隆起，不要一个尖下巴
   d += 0.0034 * bump(x, y - 1.5235, 0.0172, 0.0118);
-  // 人中
+  // 人中两侧的浅棱向上接到鼻底。
+  d += 0.0012 * bump(ax - 0.004, y - 1.5808, 0.0028, 0.0062);
   d -= 0.0015 * bump(x, y - 1.5835, 0.005, 0.0055);
   return d;
 }
@@ -237,36 +249,54 @@ function almondEdge(xi: number, upper: boolean): { u: number; v: number } {
   return { u: xi * c - eta * s, v: xi * s + eta * c };
 }
 
-/** 杏形边界的带符号场：内部为负。 */
-function almondField(u: number, v: number): number {
+// 用眼睑的两条弧测量到眼角的最短距离。弧端的斜率很大，只比较竖直距离会在这里形成台阶。
+const RIM_SEGMENTS = [true, false].flatMap(upper => {
+  const edge = Array.from({ length: 33 }, (_, i) => almondEdge(-ALMOND_HW * Math.cos(Math.PI * i / 32), upper));
+  return edge.slice(1).map((p, i) => {
+    const { u, v } = edge[i];
+    const du = p.u - u, dv = p.v - v;
+    return { u, v, du, dv, len2: du * du + dv * dv };
+  });
+});
+
+/** 杏形眼裂外的最短距离，内部为零。 */
+function rimDistance(u: number, v: number): number {
   const c = Math.cos(ALMOND_TILT);
   const s = Math.sin(ALMOND_TILT);
   const xi = u * c + v * s;
   const eta = -u * s + v * c;
   const a = 1 - (xi / ALMOND_HW) * (xi / ALMOND_HW);
-  if (a <= 0) return Math.abs(xi) - ALMOND_HW;
-  return Math.max(eta - ALMOND_HU * Math.pow(a, 0.62), -ALMOND_HL * Math.sqrt(a) - eta);
+  if (a >= 0 && eta <= ALMOND_HU * Math.pow(a, 0.62) && eta >= -ALMOND_HL * Math.sqrt(a)) return 0;
+  let nearest = Infinity;
+  for (const seg of RIM_SEGMENTS) {
+    const dx = u - seg.u, dy = v - seg.v;
+    const t = saturate((dx * seg.du + dy * seg.dv) / seg.len2);
+    nearest = Math.min(nearest, (dx - t * seg.du) ** 2 + (dy - t * seg.dv) ** 2);
+  }
+  return Math.sqrt(nearest);
 }
 /**
  * 眼窝的凹陷：把脸的表面往眼球里压，让眼球从眼眶里露出来。
  * 深度受限，免得把鼻梁挖穿；杏形之外渐渐恢复。
  */
 function eyeCarve(x: number, y: number, z: number, ex: number): number {
-  const u = x - ex;
+  // 与眼睑采用同一局部坐标：两只眼都是 u > 0 朝外眼角。
+  const u = (x - ex) * Math.sign(ex);
   const v = y - EYE_Y;
   const r2 = u * u + v * v;
-  if (r2 > EYE_R * EYE_R) return 0;
+  const socketRadius = EYE_R + 0.004;
+  if (r2 >= socketRadius * socketRadius) return 0;
   const zg = EYE_Z + Math.sqrt(Math.max(0, EYE_R * EYE_R - r2));
   // 需要挖多深才能让眼球露出来；不能挖到眼球中心以下
   const want = z - (zg - 0.0016);
   if (want <= 0) return 0;
   const depth = Math.min(want, Math.max(0, z - (EYE_Z + 0.0075)));
   if (depth <= 0) return 0;
-  const s = almondField(u, v);
-  if (s <= 0) return depth;
-  // 过渡带不能收窄：试过 2.8 mm，脸皮网格（3～4 mm 的格子）跟不上，
-  // 眼裂边缘会出现明显的锯齿台阶。5 mm 时台阶最小。
-  return depth * (1 - smoothstep(0, 0.005, s));
+  const s = rimDistance(u, v);
+  // 眼角到鼻梁、太阳穴之间连续收浅，避免眼球投影边缘的一圈陡壁。
+  const radialFade = 1 - smoothstep(EYE_R * EYE_R, socketRadius * socketRadius, r2);
+  // 在眼睑下面留一点余量，斜看时脸皮也不会穿过下睑内缘。
+  return depth * (1 - smoothstep(0.002, 0.007, s)) * radialFade;
 }
 
 /** 颅骨表面在 (x, y) 处的高度（不含五官起伏）。 */
@@ -325,9 +355,10 @@ function sphericalDisc(center: THREE.Vector3, radius: number, dir: THREE.Vector3
   const up = Math.abs(d.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
   const e1 = new THREE.Vector3().crossVectors(up, d).normalize();
   const e2 = new THREE.Vector3().crossVectors(d, e1);
-  const pos: number[] = [];
+  const pos = [center.x + radius * d.x, center.y + radius * d.y, center.z + radius * d.z];
+  const normals = [d.x, d.y, d.z];
   const idx: number[] = [];
-  for (let r = 0; r <= rings; r++) {
+  for (let r = 1; r <= rings; r++) {
     const th = (r / rings) * angRadius;
     const st = Math.sin(th);
     const ct = Math.cos(th);
@@ -335,24 +366,25 @@ function sphericalDisc(center: THREE.Vector3, radius: number, dir: THREE.Vector3
       const a = (s / segs) * Math.PI * 2;
       const x = st * Math.cos(a);
       const y = st * Math.sin(a);
-      pos.push(
-        center.x + radius * (ct * d.x + x * e1.x + y * e2.x),
-        center.y + radius * (ct * d.y + x * e1.y + y * e2.y),
-        center.z + radius * (ct * d.z + x * e1.z + y * e2.z),
-      );
+      const nx = ct * d.x + x * e1.x + y * e2.x;
+      const ny = ct * d.y + x * e1.y + y * e2.y;
+      const nz = ct * d.z + x * e1.z + y * e2.z;
+      pos.push(center.x + radius * nx, center.y + radius * ny, center.z + radius * nz);
+      normals.push(nx, ny, nz);
     }
   }
-  for (let r = 0; r < rings; r++) {
+  for (let s = 0; s < segs; s++) idx.push(0, 1 + s, 1 + (s + 1) % segs);
+  for (let r = 0; r < rings - 1; r++) {
     for (let s = 0; s < segs; s++) {
-      const a = r * segs + s;
-      const b = r * segs + ((s + 1) % segs);
+      const a = 1 + r * segs + s;
+      const b = 1 + r * segs + ((s + 1) % segs);
       idx.push(a, a + segs, b, b, a + segs, b + segs);
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   g.setIndex(idx);
-  g.computeVertexNormals();
   return g;
 }
 
@@ -384,8 +416,11 @@ function headRows(): number[] {
   const bands: Array<[number, number, number]> = [
     [1.505, 1.522, 0.0043],
     [1.522, 1.556, 0.0042],
-    [1.556, 1.592, 0.0032],
-    [1.592, 1.663, 0.0032],
+    [1.556, 1.579, 0.0019],
+    [1.579, 1.592, 0.0024],
+    [1.592, 1.605, 0.0032],
+    [1.605, 1.65, 0.0016],
+    [1.65, 1.663, 0.0032],
     [1.663, 1.7, 0.0062],
     [1.7, 1.7605, 0.0105],
   ];
@@ -397,14 +432,14 @@ function headRows(): number[] {
   return rows;
 }
 
-/** 网格的列（角度）：正面加密。 */
+/** 从后脑中线绕过正面再回到后脑。左右采样对称，眼角之间约每 2 mm 一列。 */
 function headCols(): number[] {
-  const deg: number[] = [];
-  for (let d = 38; d <= 142; d += 3.4) deg.push(d);
-  for (let d = 148; d < 220; d += 7) deg.push(d);
-  for (let d = 227; d < 320; d += 9) deg.push(d);
-  for (let d = 327; d < 400; d += 7) deg.push(d);
-  return deg.map((d) => (d * Math.PI) / 180).sort((a, b) => a - b);
+  const half: number[] = [];
+  for (let i = 0; i < 30; i++) half.push(i * 1.8);
+  for (let d = 54; d < 90; d += 6) half.push(d);
+  for (let d = 90; d < 180; d += 9) half.push(d);
+  const offsets = [-180, ...half.slice(1).reverse().map(d => -d), ...half];
+  return offsets.map(d => ((90 + d) * Math.PI) / 180);
 }
 
 function buildSkull(b: MeshBuilder): void {
@@ -431,7 +466,9 @@ function buildSkull(b: MeshBuilder): void {
       const c2 = (c + 1) % nC;
       const a = r * nC + c;
       const d = r * nC + c2;
-      idx.push(a, a + nC, d, d, a + nC, d + nC);
+      // 对侧面片沿镜像对角线切分，两侧眼角插值后的轮廓才能重合。
+      if (c < nC / 2) idx.push(a, a + nC, d, d, a + nC, d + nC);
+      else idx.push(a, a + nC, d + nC, a, d + nC, d);
     }
   }
   // 颅顶封口
@@ -462,12 +499,14 @@ function faceTint(p: THREE.Vector3, c: THREE.Color): void {
   const ax = Math.abs(p.x);
   // 腮红：颧骨偏下、鼻翼两侧
   const blush = bump(ax - 0.04, p.y - 1.6015, 0.0245, 0.0185) * 0.75;
-  if (blush > 0.01) c.lerp(new THREE.Color(BLUSH), blush * 0.38);
+  if (blush > 0.01) c.lerp(BLUSH, blush * 0.38);
   // 唇色
-  const lip = bump(p.x, p.y - 1.5672, 0.0138, 0.0072);
-  if (lip > 0.02) c.lerp(LIP_TINT, lip * 0.6);
+  const lipY = p.y - mouthSeam(p.x);
+  const upperLip = bump(ax - 0.0048, lipY - 0.0024, 0.0074, 0.0033);
+  const lowerLip = bump(p.x, lipY + 0.0027, 0.0123, 0.0042);
+  c.lerp(LIP_TINT, Math.max(upperLip * 0.78, lowerLip * 0.62));
   // 鼻孔
-  const nostril = bump(ax - 0.0062, p.y - 1.5915, 0.0032, 0.0022);
+  const nostril = bump(ax - 0.0075, p.y - 1.5906, 0.0034, 0.0022);
   if (nostril > 0.05) c.multiplyScalar(1 - nostril * 0.55);
   // 眼窝与鼻侧的暗部
   const socket = bump(ax - EYE_X, p.y - EYE_Y, 0.026, 0.02);
@@ -542,6 +581,10 @@ function buildEye(b: MeshBuilder, side: 1 | -1): void {
       const r = Math.hypot(dx, dy) / IRIS_R;
       tmp.copy(cIris).lerp(cDark, smoothstep(0.52, 1.0, r));
       tmp.lerp(cLight, saturate(-dy / IRIS_R) * 0.45);
+      // 色束沿虹膜半径延伸，在瞳孔和外缘渐隐；沿用球冠顶点，无需贴图。
+      const angle = Math.atan2(dy, dx);
+      const fibers = 0.085 * Math.cos(11 * angle + r) + 0.045 * Math.cos(5 * angle - 2 * r);
+      tmp.multiplyScalar(1 + fibers * smoothstep(0.4, 0.57, r) * (1 - smoothstep(0.86, 1, r)));
       col[i * 3] = tmp.r;
       col[i * 3 + 1] = tmp.g;
       col[i * 3 + 2] = tmp.b;
@@ -574,13 +617,13 @@ function buildEye(b: MeshBuilder, side: 1 | -1): void {
 /** 眼睑壳：半径略大于眼球的一层球壳，遮住眼球边缘；上睑随 lid 骨骼旋转。 */
 function buildLid(b: MeshBuilder, side: 1 | -1, upper: boolean): void {
   const bone = upper ? (side > 0 ? 'lidL' : 'lidR') : 'head';
-  const rings = upper ? 12 : 5;
+  const rings = upper ? 16 : 5;
   const pos: number[] = [];
   const idx: number[] = [];
   // 每一列是球面上的一段圆弧：从眼裂边缘（phi0）沿 y-z 平面转到 phiTop。
   // 上睑要转满 1.1 rad（63°）才闭合，所以壳必须越过球顶一直包到后上方，
   // 否则转下来以后壳的上缘会落在眼眶上沿下面，露出一条白眼球。
-  const phiTop = upper ? (100 * Math.PI) / 180 : (-80 * Math.PI) / 180;
+  const phiTop = upper ? (135 * Math.PI) / 180 : (-80 * Math.PI) / 180;
   // 杏形边缘上的一点。上下睑的错开量在眼角处收零，两片壳在眼角以外才能合拢。
   const edgeAt = (xi: number): { u: number; v: number } => {
     const e = almondEdge(xi, upper);
@@ -599,9 +642,9 @@ function buildLid(b: MeshBuilder, side: 1 | -1, upper: boolean): void {
   const outer = edgeAt(ALMOND_HW);
   const extra = 3;
   for (let i = 0; i < extra; i++) pushCol(lerp(-uMax, inner.u, i / extra), inner.v);
-  const almond = 20;
+  const almond = 29;
   for (let c = 0; c < almond; c++) {
-    const e = edgeAt(lerp(-ALMOND_HW, ALMOND_HW, c / (almond - 1)));
+    const e = edgeAt(-ALMOND_HW * Math.cos(Math.PI * c / (almond - 1)));
     pushCol(e.u, e.v);
   }
   for (let i = 1; i <= extra; i++) pushCol(lerp(outer.u, uMax, i / extra), outer.v);
@@ -708,17 +751,18 @@ function buildBrow(b: MeshBuilder, side: 1 | -1): void {
 }
 
 function buildMouth(b: MeshBuilder): void {
-  const n = 14;
+  const n = 21;
   const pts: Curve = [];
   for (let i = 0; i < n; i++) {
     const t = i / (n - 1);
-    const x = lerp(-0.0132, 0.0132, t);
-    // 嘴角微微上扬
-    const y = 1.5672 + 0.004 * Math.pow(Math.abs(x) / 0.0132, 1.7);
-    pts.push([x, y, faceZ(x, y) + 0.0006]);
+    const x = lerp(-MOUTH_HW, MOUTH_HW, t);
+    const y = mouthSeam(x);
+    pts.push([x, y, faceZ(x, y) + 0.00045]);
   }
-  const g = ribbon(pts, dim(PAL.lipLine, 0.62), () => 0.0011, () => 0.0009, 5);
-  b.add(g, { color: dim(PAL.lipLine, 0.62), bone: 'head', shading: SHADE.detail });
+  const color = dim(PAL.lipLine, 0.62);
+  const taper = (t: number) => 0.16 + 0.84 * Math.sin(Math.PI * t);
+  const g = ribbon(pts, color, t => 0.00085 * taper(t), t => 0.00065 * taper(t), 6);
+  b.add(g, { color, bone: 'head', shading: SHADE.detail });
 }
 
 /* ---------------- 头发 ---------------- */
@@ -810,12 +854,19 @@ function hairLoft(rings: HairRing[], sides = 8): THREE.BufferGeometry {
       const u = top ? 2 * q - 1 : 3 - 2 * q;
       // 透镜形的厚度分布：中间厚、两侧薄
       const lens = Math.pow(Math.max(0, 1 - Math.pow(Math.abs(u), 1.6)), 0.5);
-      // 顶面再叠一道中脊
-      const ridge = 1 + 0.5 * Math.exp(-(u * u) / 0.1);
+      // 发束的主脊略偏离中线，宽面上的第二条浅脊随长度弯曲。
+      const drift = 0.12 * Math.sin(Math.PI * i / (n - 1));
+      const mainRidge = Math.exp(-((u + 0.16 - drift) ** 2) / 0.12);
+      const sideRidge = Math.exp(-((u - 0.51 - drift) ** 2) / 0.055);
+      const ridge = 1 + 0.42 * mainRidge + 0.22 * sideRidge;
       const x = r.hw * u;
       const z = r.ht * lens * (top ? ridge : 0.8) * (top ? 1 : -1);
       pos.push(r.p.x + s.x * x + f.x * z, r.p.y + s.y * x + f.y * z, r.p.z + s.z * x + f.z * z);
-      if (anyColor) col.push(tmp.r, tmp.g, tmp.b);
+      if (anyColor) {
+        // 明度沿发束纵向延续，边缘和内层偏暗，转身时仍能分辨相叠的发片。
+        const tone = top ? 0.94 - 0.10 * u * u + 0.14 * mainRidge + 0.085 * sideRidge : 0.89;
+        col.push(tmp.r * tone, tmp.g * tone, tmp.b * tone);
+      }
     }
   }
   for (let i = 0; i < n - 1; i++) {
@@ -833,7 +884,7 @@ function hairLoft(rings: HairRing[], sides = 8): THREE.BufferGeometry {
   for (let j = 0; j < sides; j++) {
     const k = ((n - 1) * sides + j) * 3;
     pos.push(pos[k], pos[k + 1], pos[k + 2]);
-    if (anyColor) col.push(tmp.r, tmp.g, tmp.b);
+    if (anyColor) col.push(col[k], col[k + 1], col[k + 2]);
   }
   pos.push(last.p.x, last.p.y, last.p.z);
   if (anyColor) col.push(tmp.r, tmp.g, tmp.b);
@@ -1034,6 +1085,7 @@ interface LockOpts {
   twist?: number;
   weights?: (p: THREE.Vector3) => Array<[string, number]>;
   rings?: number;
+  sides?: number;
 }
 
 /** 一束尖发：过控制点的曲线放样，根部宽、梢头收成尖角。宽面贴着头的切向。 */
@@ -1052,7 +1104,7 @@ function lock(b: MeshBuilder, ctrl: THREE.Vector3[], o: LockOpts): void {
       weights: o.weights,
     },
     rings,
-    8,
+    o.sides ?? 8,
   );
 }
 
@@ -1194,7 +1246,7 @@ function fringeLock(
     const lift = lerp(0.0135, 0.0065, t) + 0.004 * Math.sin(Math.PI * t);
     ctrl.push(new THREE.Vector3(x, y, sz + faceOffset(x, y) * smoothstep(-0.005, 0.05, sz) + lift + dz));
   }
-  lock(b, ctrl, { hw, ht, tip, twist: 0.4 * (x0 > 0 ? 1 : -1), taper: 1.75, weights });
+  lock(b, ctrl, { hw, ht, tip, twist: 0.4 * (x0 > 0 ? 1 : -1), taper: 1.75, weights, rings: 9, sides: 12 });
 }
 
 /** 鬓发的权重：上半截绑 lockX1，下半截交给 lockX2（弹簧链驱动）。 */

@@ -28,6 +28,7 @@ export interface MenuActions {
   onQuitToTitle(): void;
   onSelectEquipment(kind: EquipmentKind): void;
   onOpenSettings(): void;
+  onOpenMap(): void;
   onCloseModal(): void;
   onSettingsChange(settings: GameSettings): void;
 }
@@ -52,17 +53,18 @@ export interface MenusController {
 
 const KEY_ROWS: Array<[string, string]> = [
   ['WASD', '移动'],
-  ['鼠标', '视角'],
+  ['鼠标', '点击画面后移动鼠标转向。指针自由时可按住右键拖动。'],
   ['Shift', '奔跑'],
   ['Space', '跳跃（空中再按展开／收起滑翔伞）'],
   ['E', '交互 / 拾取'],
   ['鼠标左键', '攻击或使用当前装备'],
   ['Q', '切换装备'],
   ['1 / 2', '在背包中选择装备'],
-  ['Tab', '背包'],
-  ['M', '地图'],
-  ['Esc', '暂停'],
-  ['滚轮', '镜头距离'],
+  ['Tab / I', '打开或关闭背包'],
+  ['M', '任务地图'],
+  ['P', '暂停或继续'],
+  ['Esc', '释放鼠标或关闭菜单'],
+  ['滚轮', '调整镜头距离，拉近可查看人物细节。触控板可双指滚动。'],
 ];
 
 const QUALITY_OPTIONS: Array<[QualityLevel, string]> = [
@@ -199,6 +201,9 @@ export function createMenus(actions: MenuActions, settings: GameSettings): Menus
   const restartBtn = createButton('重新开始');
   const quitBtn = createButton('回到标题', 'danger');
   pauseActions.appendChild(resumeBtn);
+  const mapBtn = createButton('任务地图');
+  mapBtn.addEventListener('click', () => actions.onOpenMap());
+  pauseActions.appendChild(mapBtn);
   pauseActions.appendChild(pauseSettingsBtn);
   pauseActions.appendChild(restartBtn);
   pauseActions.appendChild(quitBtn);
@@ -587,6 +592,7 @@ export function createMenus(actions: MenuActions, settings: GameSettings): Menus
     setTitleVisible(visible: boolean): void {
       if (visible === titleVisible) return;
       titleVisible = visible;
+      titleRoot.inert = !visible;
       if (visible) {
         titleRoot.hidden = false;
         window.requestAnimationFrame(() => titleRoot.classList.add('is-on'));

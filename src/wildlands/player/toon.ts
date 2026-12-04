@@ -39,6 +39,24 @@ export interface ToonMaterials {
   dispose(): void;
 }
 
+/** 按静止面片的实际边长（米）展开两层布料。包边和独立装饰保留 (0, 0)，没有织纹。 */
+export function writeClothPanelUV(uv: Float32Array, rest: Float32Array, rows: number, cols: number, base = 0): void {
+  const distance = (i: number, j: number): number => Math.hypot(
+    rest[i * 3] - rest[j * 3], rest[i * 3 + 1] - rest[j * 3 + 1], rest[i * 3 + 2] - rest[j * 3 + 2],
+  );
+  const layer = rows * cols;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const k = (base + i) * 2;
+      uv[k] = c === 0 ? 0 : uv[k - 2] + distance(i, i - 1);
+      uv[k + 1] = r === 0 ? 0 : uv[k - cols * 2 + 1] + distance(i, i - cols);
+      uv[k + layer * 2] = uv[k];
+      uv[k + layer * 2 + 1] = uv[k + 1];
+    }
+  }
+}
+
 /** 三段明暗：暗部 → 中间调 → 亮部，交界处是柔和过渡而不是硬线。 */
 function makeRamp(): THREE.DataTexture {
   const N = 64;
@@ -58,24 +76,27 @@ function makeRamp(): THREE.DataTexture {
 
 const FRAG_PARS = /* glsl */ `
 varying vec4 vMat;
-varying float vFab;
-varying vec3 vObjPos;
+varying vec3 vFabric;
 uniform float uFlash;
 uniform vec3 uEmissive;
 uniform float uRim;
 uniform vec3 uRimColor;
 uniform float uFabric;
+
+// 每种纱纹按自身的屏幕投影分别衰减，到半周期/像素之前完全淡出。
+float yarn(float phase) {
+  return sin(phase * 6.2831853) * (1.0 - smoothstep(0.16, 0.5, fwidth(phase)));
+}
 `;
 
 const FRAG_COLOR = /* glsl */ `
 #include <color_fragment>
 {
-  // 细织物纹理：只给布料（身体材质看顶点的 aFab，布料材质恒为 1），只在近处可见，纹距小于一个像素时淡出
-  vec3 q = vObjPos * 420.0;
-  float fw = max(fwidth(q.x), max(fwidth(q.y), fwidth(q.z)));
-  float fade = saturate(1.0 - fw * 1.3);
-  float weave = (sin(q.x) * sin(q.y) + sin(q.y) * sin(q.z) + sin(q.z) * sin(q.x)) / 3.0;
-  diffuseColor.rgb *= 1.0 + uFabric * FABRIC_AMOUNT * weave * fade;
+  vec2 p = vFabric.xy;
+  float twill = yarn(74.0 * p.x + 95.0 * p.y);
+  float warp = yarn(185.0 * p.x);
+  float weft = yarn(163.0 * p.y);
+  diffuseColor.rgb *= 1.0 + uFabric * vFabric.z * (0.44 * twill + 0.26 * warp + 0.18 * weft);
 }
 `;
 
@@ -95,28 +116,31 @@ reflectedLight.directDiffuse = min(reflectedLight.directDiffuse, diffuseColor.rg
   float sp = pow(saturate(dot(normal, H)), mix(10.0, 110.0, vMat.y)) * vMat.x;
   reflectedLight.directSpecular += directionalLights[0].color * sp * ndl * smoothstep(0.1, 0.6, lit);
   float fr = pow(1.0 - saturate(dot(normal, V)), 3.0);
-  // 边缘光按表面明度缩放：纯加性的边缘光会把深色材质（头发、深棕长裤、靴子）的轮廓冲成米白，
-  // 亮材质（皮肤、沙色外衣）保持原样，深材质降到约三成。
-  float lum = dot(diffuseColor.rgb, vec3(0.3333));
-  float rimK = mix(0.3, 1.0, smoothstep(0.04, 0.3, lum));
-  reflectedLight.directDiffuse += directionalLights[0].color * uRimColor * (fr * uRim * rimK * smoothstep(0.0, 0.5, lit));
+  // 染色的轮廓光只出现在真的迎光的一侧。暗部卡通色阶也有亮度，不能凭它判断眼窝是否受光。
+  vec3 rimTint = mix(vec3(0.12), sqrt(diffuseColor.rgb), 0.8);
+  reflectedLight.directDiffuse += directionalLights[0].color * uRimColor * rimTint
+    * (fr * uRim * ndl * smoothstep(0.1, 0.6, lit));
 }
 #endif
 // 自发光两条通道：aMat.z > 0 是能量（颜色由 uEmissive 给），aMat.z < 0 是部件自己的顶点色（眼睛高光、腰间的灯）
 totalEmissiveRadiance += uEmissive * max(vMat.z, 0.0) + diffuseColor.rgb * max(-vMat.z, 0.0) * 1.5 + vec3(uFlash);
 `;
 
-function patchToon(mat: THREE.MeshToonMaterial, u: ToonUniforms, key: string, fabricAmount: 'vFab' | '1.0'): void {
+function patchToon(mat: THREE.MeshToonMaterial, u: ToonUniforms, key: string, simulatedCloth: boolean): void {
+  // 蒙皮衣服的 position 是绑定姿势；CPU 布料的 position 每帧变化，必须从裁片 UV 取样。
+  const fabric = simulatedCloth ? 'vec3(uv, 1.0)' : 'vec3(position.xy + vec2(0.71, 0.32) * position.z, aFab)';
   mat.onBeforeCompile = (shader) => {
     injectAtmo(shader);
     Object.assign(shader.uniforms, u);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aMat;\nattribute float aFab;\nvarying vec4 vMat;\nvarying float vFab;\nvarying vec3 vObjPos;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMat = aMat;\nvFab = aFab;\nvObjPos = position;');
+      .replace('#include <common>', '#include <common>\nattribute vec4 aMat;\nattribute float aFab;\nvarying vec4 vMat;\nvarying vec3 vFabric;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvMat = aMat;\nvFabric = ${fabric};`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAG_PARS}`)
-      .replace('#include <color_fragment>', FRAG_COLOR.replace('FABRIC_AMOUNT', fabricAmount))
-      .replace('#include <lights_fragment_end>', FRAG_LIGHTS);
+      .replace('#include <color_fragment>', FRAG_COLOR)
+      .replace('#include <lights_fragment_end>', FRAG_LIGHTS)
+      // MeshToonMaterial 默认仅合成漫反射与自发光，额外求出的分材质高光也要进入最终颜色。
+      .replace('#include <opaque_fragment>', 'outgoingLight += reflectedLight.directSpecular;\n#include <opaque_fragment>');
   };
   mat.customProgramCacheKey = () => key;
 }
@@ -132,9 +156,9 @@ export function createToonMaterials(): ToonMaterials {
     uOutline: { value: 0.0042 },
   };
   const body = new THREE.MeshToonMaterial({ color: '#ffffff', vertexColors: true, gradientMap: ramp });
-  patchToon(body, uniforms, 'wildlands-toon-body', 'vFab');
+  patchToon(body, uniforms, 'wildlands-toon-body', false);
   const cloth = new THREE.MeshToonMaterial({ color: '#ffffff', vertexColors: true, gradientMap: ramp, side: THREE.DoubleSide });
-  patchToon(cloth, uniforms, 'wildlands-toon-cloth', '1.0');
+  patchToon(cloth, uniforms, 'wildlands-toon-cloth', true);
 
   // 描边：顶点色压暗后的背面外壳
   const outline = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.3, 0.24, 0.27), vertexColors: true, side: THREE.BackSide });

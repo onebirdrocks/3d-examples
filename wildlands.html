@@ -29,12 +29,42 @@
       #wildlands-ui {
         position: fixed;
         inset: 0;
+        pointer-events: none;
       }
+      #wildlands-status:not([hidden]) {
+        position: fixed;
+        inset: 0;
+        z-index: 40;
+        display: grid;
+        place-content: center;
+        gap: 16px;
+        padding: 24px;
+        background: #0a1118;
+        color: #f0e9d9;
+        text-align: center;
+        font: 16px/1.65 system-ui, sans-serif;
+      }
+      #wildlands-status p { margin: 0; }
+      #wildlands-status a { color: #94e6d6; }
     </style>
   </head>
   <body>
     <canvas id="wildlands-canvas" tabindex="0"></canvas>
     <div id="wildlands-ui"></div>
+    <div id="wildlands-status">
+      <p role="status">正在载入荒野之境…</p>
+      <a href="?quality=low" hidden>以低画质重新打开</a>
+    </div>
+    <script>
+      // 入口脚本本身加载失败时，仍可显示恢复入口。
+      window.addEventListener('error', function (event) {
+        if (!(event.target instanceof HTMLScriptElement) || event.target.type !== 'module') return;
+        const status = document.getElementById('wildlands-status');
+        status.querySelector('p').textContent = '游戏文件加载失败，请重新打开。';
+        status.querySelector('a').hidden = false;
+        status.hidden = false;
+      }, true);
+    </script>
     <script type="module" src="/src/wildlands/main.ts"></script>
   </body>
 </html>

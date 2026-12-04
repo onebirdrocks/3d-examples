@@ -16,7 +16,7 @@ import {
 } from './shape';
 import { PAL, SHADE } from './palette';
 import type { Rig } from './rig';
-import type { ToonMaterials } from './toon';
+import { writeClothPanelUV, type ToonMaterials } from './toon';
 import { Cloth, writeWorldPositions, type Capsule } from './cloth';
 
 /**
@@ -296,32 +296,29 @@ function ribbon(
 function buckle(w: number, h: number, tubeR: number, depth: number): THREE.BufferGeometry {
   const hw = w / 2 - tubeR;
   const hh = h / 2 - tubeR;
-  const corners = [
-    new THREE.Vector3(-hw, -hh, 0),
-    new THREE.Vector3(hw, -hh, 0),
-    new THREE.Vector3(hw, hh, 0),
-    new THREE.Vector3(-hw, hh, 0),
-  ];
-  const path: THREE.Vector3[] = [];
-  const per = 4;
-  for (let c = 0; c < 4; c++) {
-    const a = corners[c];
-    const b = corners[(c + 1) % 4];
-    for (let i = 0; i < per; i++) {
-      path.push(new THREE.Vector3().lerpVectors(a, b, i / per));
+  const radius = Math.min(hw * 0.6, hh * 0.6, tubeR * 1.8);
+  // 圆角铜框，首尾接在底部直边中央，让接缝两侧的高光连续。
+  const path = [new THREE.Vector3(0, -hh, 0)];
+  for (let corner = 0; corner < 4; corner++) {
+    const cx = (corner < 2 ? 1 : -1) * (hw - radius);
+    const cy = (corner === 0 || corner === 3 ? -1 : 1) * (hh - radius);
+    for (let step = 0; step <= 4; step++) {
+      const angle = (corner - 1 + step / 4) * Math.PI / 2;
+      path.push(new THREE.Vector3(cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius, 0));
     }
   }
-  path.push(corners[0].clone());
+  path.push(path[0].clone());
   const rings: LoftRing[] = path.map((p) => ({ p, rx: depth / 2, rz: tubeR }));
-  const frame = loft(rings, { sides: 7, side: new THREE.Vector3(0, 0, 1) });
-  // 扣针：横杆 + 尖端的小圆柱
+  const frame = loft(rings, { sides: 10, side: new THREE.Vector3(0, 0, 1) });
+  // 扣针轻微拱起，逐渐收尖并落在外框的正面。
   const pin = loft(
     [
-      { p: new THREE.Vector3(-hw - tubeR * 0.6, 0, 0), rx: tubeR * 0.42, rz: tubeR * 0.42 },
-      { p: new THREE.Vector3(hw * 0.15, 0, 0), rx: tubeR * 0.42, rz: tubeR * 0.42 },
-      { p: new THREE.Vector3(hw * 0.95, 0, 0), rx: tubeR * 0.5, rz: tubeR * 0.5 },
+      { p: new THREE.Vector3(-hw, 0, depth * 0.3), rx: tubeR * 0.55, rz: tubeR * 0.55 },
+      { p: new THREE.Vector3(-hw * 0.5, 0, depth * 0.62), rx: tubeR * 0.48, rz: tubeR * 0.48 },
+      { p: new THREE.Vector3(hw * 0.65, 0, depth * 0.63), rx: tubeR * 0.38, rz: tubeR * 0.38 },
+      { p: new THREE.Vector3(hw * 1.03, 0, depth * 0.52), rx: tubeR * 0.15, rz: tubeR * 0.15 },
     ],
-    { sides: 6 },
+    { sides: 8, side: new THREE.Vector3(0, 1, 0), capEnd: true },
   );
   return mergeSimple([frame, pin]);
 }
@@ -1515,12 +1512,13 @@ export function createHem(rig: Rig, mats: ToonMaterials): Hem {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  // 布料材质读这两个属性（高光 / 自发光 / 描边倍率 / 织物强度），缺省值和身上其它布料保持一致
+  const uv = new Float32Array((pos.length / 3) * 2);
+  writeClothPanelUV(uv, rest, HEM_ROWS, HEM_COLS);
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  // 高光 / 自发光 / 描边倍率，缺省值和身上其它布料保持一致
   const mat = new Float32Array((pos.length / 3) * 4);
-  const fab = new Float32Array(pos.length / 3);
   for (let i = 0; i < pos.length / 3; i++) mat[i * 4 + 3] = 1;
   geo.setAttribute('aMat', new THREE.BufferAttribute(mat, 4));
-  geo.setAttribute('aFab', new THREE.BufferAttribute(fab, 1));
   geo.setIndex(idx);
   geo.computeVertexNormals();
 

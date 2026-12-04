@@ -53,20 +53,20 @@ const CRYSTAL_COLORS: Record<CrystalId, THREE.Color> = {
 const STONE_VERT_DECL = /* glsl */ `
 attribute float metal;
 varying float vMetal;
-varying vec3 vRuinWPos;
-varying vec3 vRuinWNrm;
+varying vec3 vRuinPos;
+varying float vRuinUp;
 `;
 
 const STONE_VERT_BODY = /* glsl */ `
   vMetal = metal;
-  vRuinWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-  vRuinWNrm = normalize(mat3(modelMatrix) * objectNormal);
+  vRuinPos = transformed;
+  vRuinUp = objectNormal.y;
 `;
 
 const STONE_FRAG_DECL = /* glsl */ `
 varying float vMetal;
-varying vec3 vRuinWPos;
-varying vec3 vRuinWNrm;
+varying vec3 vRuinPos;
+varying float vRuinUp;
 uniform vec3 uMossColor;
 float rkHash(vec3 p) {
   p = fract(p * 0.3183099 + vec3(0.71, 0.113, 0.419));
@@ -91,26 +91,40 @@ float rkNoise(vec3 x) {
 `;
 
 const STONE_FRAG_ALBEDO = /* glsl */ `
-  float rkGrain = rkNoise(vRuinWPos * 6.5);
-  float rkFine = rkNoise(vRuinWPos * 23.0);
-  float rkBlotch = rkNoise(vRuinWPos * 1.05);
-  float rkStreak = rkNoise(vec3(vRuinWPos.x * 8.0, vRuinWPos.y * 0.42, vRuinWPos.z * 8.0));
-  float rkUp = clamp(vRuinWNrm.y, 0.0, 1.0);
-  float rkMoss = smoothstep(0.55, 0.92, rkUp) * smoothstep(0.58, 0.86, rkNoise(vRuinWPos * 3.4));
-  diffuseColor.rgb *= 0.90 + 0.18 * rkGrain;
+  // 纹理随石块移动；投影到一个像素以内时逐渐滤掉细颗粒。
+  float rkFootprint = max(length(dFdx(vRuinPos)), length(dFdy(vRuinPos)));
+  vec2 rkResolved = 1.0 - smoothstep(vec2(0.25), vec2(1.0), rkFootprint * vec2(6.5, 23.0));
+  float rkGrain = rkNoise(vRuinPos * 6.5);
+  float rkFine = rkNoise(vRuinPos * 23.0);
+  float rkBlotch = rkNoise(vRuinPos * 1.05);
+  float rkStreak = rkNoise(vec3(vRuinPos.x * 8.0, vRuinPos.y * 0.42, vRuinPos.z * 8.0));
+  float rkUp = clamp(vRuinUp, 0.0, 1.0);
+  float rkMoss = smoothstep(0.55, 0.92, rkUp) * smoothstep(0.58, 0.86, rkNoise(vRuinPos * 3.4));
+  diffuseColor.rgb *= 1.0 + 0.18 * (rkGrain - 0.5) * rkResolved.x;
   diffuseColor.rgb *= 0.93 + 0.13 * rkBlotch;
-  diffuseColor.rgb *= 0.96 + 0.08 * rkFine;
+  diffuseColor.rgb *= 1.0 + 0.08 * (rkFine - 0.5) * rkResolved.y;
   diffuseColor.rgb *= 1.0 - 0.2 * rkStreak * (1.0 - rkUp);
   diffuseColor.rgb = mix(diffuseColor.rgb, uMossColor, rkMoss * 0.13);
 `;
 
 const STONE_FRAG_ROUGH = /* glsl */ `
-  roughnessFactor = clamp(roughnessFactor + (rkGrain - 0.5) * 0.18 - rkMoss * 0.05, 0.05, 1.0);
+  roughnessFactor = clamp(roughnessFactor + (rkGrain - 0.5) * 0.18 * rkResolved.x - rkMoss * 0.05, 0.05, 1.0);
   roughnessFactor = mix(roughnessFactor, 0.48, clamp(vMetal, 0.0, 1.0));
 `;
 
 const STONE_FRAG_METAL = /* glsl */ `
   metalnessFactor = clamp(vMetal, 0.0, 1.0) * 0.34;
+`;
+
+// 用同一组颗粒构造毫米级表面起伏。由屏幕导数换算到视空间，平面、倒角和滚石都无需 UV 接缝。
+const STONE_FRAG_NORMAL = /* glsl */ `
+  vec3 rkAcross = cross(dFdy(-vViewPosition), normal);
+  vec3 rkAlong = cross(normal, dFdx(-vViewPosition));
+  float rkArea = dot(dFdx(-vViewPosition), rkAcross);
+  vec2 rkHeight = vec2(0.008, 0.003) * rkResolved * (1.0 - clamp(vMetal, 0.0, 1.0));
+  vec2 rkNoisePair = vec2(rkGrain, rkFine);
+  vec3 rkSlope = rkAcross * dot(dFdx(rkNoisePair), rkHeight) + rkAlong * dot(dFdy(rkNoisePair), rkHeight);
+  normal = normalize(normal - sign(rkArea) * rkSlope / max(abs(rkArea), 1e-10));
 `;
 
 const BRAMBLE_FRAG_DECL = /* glsl */ `
@@ -411,23 +425,18 @@ function stoneBlock(
   // 十二条倒角棱
   for (let a = 0; a < 3; a++) {
     for (let b = a + 1; b < 3; b++) {
+      const along = 3 - a - b;
       for (const sa of [-1, 1]) {
         for (const sb of [-1, 1]) {
           const sg = [0, 0, 0];
           sg[a] = sa;
           sg[b] = sb;
-          const s1 = sg.slice();
-          const s2 = sg.slice();
-          s1[b] = -1;
-          s2[b] = 1;
-          const t1 = sg.slice();
-          const t2 = sg.slice();
-          t1[a] = -1;
-          t2[a] = 1;
-          const p0 = faceVert(a, s1, half, cham);
-          const p1 = faceVert(a, s2, half, cham);
-          const p2 = faceVert(b, t2, half, cham);
-          const p3 = faceVert(b, t1, half, cham);
+          sg[along] = -1;
+          const p0 = faceVert(a, sg, half, cham);
+          const p3 = faceVert(b, sg, half, cham);
+          sg[along] = 1;
+          const p1 = faceVert(a, sg, half, cham);
+          const p2 = faceVert(b, sg, half, cham);
           nrm.set(0, 0, 0);
           nrm.setComponent(a, sa);
           nrm.setComponent(b, sb);
@@ -900,7 +909,8 @@ export function createRuinKit(): RuinKit {
       .replace('#include <common>', `#include <common>\n${STONE_FRAG_DECL}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${STONE_FRAG_ALBEDO}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n${STONE_FRAG_ROUGH}`)
-      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${STONE_FRAG_METAL}`);
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${STONE_FRAG_METAL}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${STONE_FRAG_NORMAL}`);
   };
 
   /** 发光符文材质池：按亮度分级共享，避免每个构件都新建材质。 */

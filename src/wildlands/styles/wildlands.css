@@ -1485,7 +1485,85 @@ button.wl-card:focus-visible {
 /* 地图 */
 
 .wl-modal--map {
-  width: min(620px, 94vw);
+  width: min(960px, 94vw);
+  background: rgba(12, 20, 24, 0.97);
+}
+
+.wl-modal--map .wl-modal__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.wl-map__close {
+  padding: 8px 12px;
+  border: 1px solid rgba(240, 233, 217, 0.25);
+  border-radius: 4px;
+  background: transparent;
+  color: #e3dece;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.wl-map__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(220px, 1fr);
+  gap: 24px;
+}
+
+.wl-map__progress {
+  margin: 0;
+  font: 500 18px var(--wl-serif);
+  color: #f7edda;
+}
+
+.wl-map__help, .wl-map__step {
+  color: #c4c7be;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.wl-map__help {
+  margin: 6px 0 14px;
+}
+
+.wl-map__tasks {
+  display: grid;
+  gap: 8px;
+}
+
+.wl-map__task {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px 8px;
+  text-align: left;
+  align-items: baseline;
+  padding: 10px 12px;
+  background: rgba(255,255,255,0.035);
+  border: 1px solid rgba(240,233,217,0.15);
+  border-radius: 4px;
+  font: inherit;
+  color: #f3ecde;
+  cursor: pointer;
+}
+
+.wl-map__task:disabled { cursor: default; }
+.wl-map__task[aria-pressed="true"] { border-color: #e9bf6d; background: rgba(233,191,109,0.08); }
+.wl-map__task:enabled:hover, .wl-map__close:hover { border-color: var(--wl-wind); }
+.wl-map__task:focus-visible, .wl-map__close:focus-visible { outline: 2px solid var(--wl-wind); outline-offset: 2px; }
+.wl-map__state { color: #e9cc8d; font-size: 12px; }
+.wl-map__step { grid-column: 1 / -1; }
+.wl-cmark.is-tracked { z-index: 1; }
+.wl-cmark.is-tracked svg { filter: drop-shadow(0 0 3px #ffdc87); }
+.wl-cmark.is-tracked .wl-cmark__label { color: #ffdc87; }
+.wl-cmark.is-tracked.is-edge::before { border-bottom-color: #ffdc87; }
+
+@media (max-width: 690px) {
+  .wl-modal--map { padding: 16px; }
+  .wl-map__layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
 }
 
 .wl-map__canvas {

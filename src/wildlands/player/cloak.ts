@@ -5,7 +5,7 @@ import { lathe, place, tube } from './geom';
 import { TORSO, ARM, sectionAt, surfacePoint, type Section } from './shape';
 import { Cloth, bodyCapsules, writeWorldPositions, type Capsule } from './cloth';
 import { PAL, SHADE } from './palette';
-import type { ToonMaterials } from './toon';
+import { writeClothPanelUV, type ToonMaterials } from './toon';
 import { clamp, lerp, smoothstep } from '../core/math';
 
 /**
@@ -662,6 +662,7 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
 
   // 两侧各一张质点网格：行沿肋长，列跨肋间。
   const cloths: Cloth[] = [];
+  const wingRest = [new Float32Array(ROWS * COLS * 3), new Float32Array(ROWS * COLS * 3)];
   {
     // 静止形状 = 完全展开的形状（约束长度按它建）。左右两侧各算一份，
     // 共用一份的话右侧的质点会从左翼的位置横穿身体过去，膜面会被翻过来。
@@ -669,15 +670,14 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
     const fStow = stowedFrame();
     // 先把展开形状算完：收纳形状的褶皱深度要靠展开形状里相邻两列的距离（restColDist）反推，
     // 两套形状必须分两遍算，否则第一遍算收纳形状时 restColDist 还是空的。
-    const restLocal = [new Float32Array(ROWS * COLS * 3), new Float32Array(ROWS * COLS * 3)];
     for (let s = 0; s < 2; s++) {
       for (let r = 0; r < ROWS; r++) {
         for (let c = 0; c < COLS; c++) {
           membranePoint(f, s === 0 ? 1 : -1, c / BAND, r / (ROWS - 1), tmpLocal);
           const k = (r * COLS + c) * 3;
-          restLocal[s][k] = tmpLocal.x;
-          restLocal[s][k + 1] = tmpLocal.y;
-          restLocal[s][k + 2] = tmpLocal.z;
+          wingRest[s][k] = tmpLocal.x;
+          wingRest[s][k + 1] = tmpLocal.y;
+          wingRest[s][k + 2] = tmpLocal.z;
         }
       }
     }
@@ -695,7 +695,7 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
       const cloth = new Cloth({
         rows: ROWS,
         cols: COLS,
-        rest: restLocal[s],
+        rest: wingRest[s],
         damping: 0.965,
         gravity: 0.32,
         drag: 1.5,
@@ -842,6 +842,7 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
   const mWorld = new Float32Array(totalVerts * 3);
   const mCol = new Float32Array(totalVerts * 3);
   const mMat = new Float32Array(totalVerts * 4);
+  const mUV = new Float32Array(totalVerts * 2);
   const mIdx: number[] = [];
   const clothShade = { ...SHADE.cloth, outline: 0 };
   const trimCol = new THREE.Color(PAL.trim);
@@ -852,6 +853,7 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
 
   for (let s = 0; s < 2; s++) {
     const base = s * sideVerts;
+    writeClothPanelUV(mUV, wingRest[s], ROWS, COLS, base);
     const outerBase = base;
     const innerBase = base + ROWS * COLS;
     const capBase = innerBase + ROWS * COLS;
@@ -941,6 +943,7 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
   membraneGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3));
   membraneGeo.setAttribute('color', new THREE.BufferAttribute(mCol, 3));
   membraneGeo.setAttribute('aMat', new THREE.BufferAttribute(mMat, 4));
+  membraneGeo.setAttribute('uv', new THREE.BufferAttribute(mUV, 2));
   membraneGeo.setIndex(mIdx);
   const membrane = new THREE.Mesh(membraneGeo, mats.cloth);
   membrane.frustumCulled = false;
@@ -1081,6 +1084,9 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
     dIdx.push(b, b + 1, b + 2, b + 2, b + 1, b + 3);
   }
   const drapeGeo = new THREE.BufferGeometry();
+  const dUV = new Float32Array(dTotal * 2);
+  writeClothPanelUV(dUV, drapeRest, DRAPE_ROWS, DRAPE_COLS);
+  drapeGeo.setAttribute('uv', new THREE.BufferAttribute(dUV, 2));
   drapeGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
   drapeGeo.setAttribute('color', new THREE.BufferAttribute(dCol, 3));
   drapeGeo.setAttribute('aMat', new THREE.BufferAttribute(dMat, 4));
@@ -1164,6 +1170,7 @@ export function createCloak(rig: Rig, mats: ToonMaterials): Cloak {
   emblemGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(emblemCount * 3), 3));
   emblemGeo.setAttribute('color', new THREE.BufferAttribute(eCol, 3));
   emblemGeo.setAttribute('aMat', new THREE.BufferAttribute(eMat, 4));
+  emblemGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(emblemCount * 2), 2));
   emblemGeo.setIndex(emblemIdx);
   const emblem = new THREE.Mesh(emblemGeo, mats.cloth);
   emblem.frustumCulled = false;

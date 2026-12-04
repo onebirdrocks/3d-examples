@@ -73,6 +73,7 @@ export interface PlayerHandle {
   heal(amount: number): void;
   revive(): void;
   setEquipment(kind: EquipmentKind): void;
+  clearQueuedAttack(): void;
   /** 由外部（试炼、背包）驱动的交互动作 */
   playInteract(): void;
   /** 冻结输入（过场动画） */
@@ -122,6 +123,7 @@ export function createPlayer(physics: PhysicsHandle, wind: WindHandle, onEvent: 
   let jumpBuffer = 0;
   let jumpHeldLast = false;
   let attackT = -1;
+  let attackQueued = false;
   let swingId = 0;
   let combo = 0;
   let comboTimer = 0;
@@ -359,9 +361,17 @@ export function createPlayer(physics: PhysicsHandle, wind: WindHandle, onEvent: 
       const jumpHeld = active && input.jumpHeld;
       if (jumpPressed) jumpBuffer = 0.14;
       else jumpBuffer -= dt;
-      if (active && input.attackPressed && attackT < 0 && state !== 'swim' && state !== 'climb' && state !== 'glide' && torchCooldown <= 0) startAttack();
-      torchCooldown -= dt;
       if (active && input.equipPressed) handle.setEquipment(equipment === 'sword' ? 'torch' : 'sword');
+      torchCooldown -= dt;
+      if (!active || (state !== 'ground' && state !== 'air')) {
+        attackQueued = false;
+      } else {
+        if (input.attackPressed) attackQueued = true;
+        if (attackQueued && attackT < 0 && torchCooldown <= 0) {
+          attackQueued = false;
+          startAttack();
+        }
+      }
 
       invuln -= dt;
       mantleCd -= dt;
@@ -749,11 +759,20 @@ export function createPlayer(physics: PhysicsHandle, wind: WindHandle, onEvent: 
       exhausted = false;
       invuln = 1.5;
       attackT = -1;
+      attackQueued = false;
+      torchCooldown = 0;
+      combo = 0;
+      comboTimer = 0;
     },
 
     setEquipment(kind: EquipmentKind) {
+      if (equipment !== kind) attackQueued = false;
       equipment = kind;
       character.setEquipment(kind);
+    },
+
+    clearQueuedAttack() {
+      attackQueued = false;
     },
 
     playInteract() {

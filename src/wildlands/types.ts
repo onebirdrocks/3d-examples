@@ -39,6 +39,11 @@ export interface MapMarker {
   kind: 'crystal' | 'temple' | 'trial' | 'landmark';
   label: string;
   collected?: boolean;
+  task?: {
+    status: 'available' | 'locked' | 'done';
+    hint: string;
+    target: { x: number; z: number };
+  };
 }
 
 export interface EnemyTargetInfo {
@@ -65,9 +70,12 @@ export interface HudSnapshot {
   /** 相机朝向（弧度）。0 表示朝北（-z），顺时针为正。 */
   compassYaw: number;
   markers: MapMarker[];
+  tracked: MapMarker | null;
   player: { x: number; y: number; z: number; yaw: number };
   /** 交互提示，例如「E 拾取晶石」。 */
   prompt: string | null;
+  /** 可游玩、鼠标已释放时，提示如何继续转动视角。 */
+  freeLookHint?: boolean;
   /** 0..24 */
   clock: number;
   weather: WeatherKind;
@@ -111,8 +119,9 @@ export interface UIHandlers {
   onSettingsChange(settings: GameSettings): void;
   /** 背包里切换装备。 */
   onSelectEquipment(kind: EquipmentKind): void;
+  onTrackQuest(id: string | null): MapMarker | null;
   /** 打开/关闭背包、地图等模态框时通知游戏（用于释放鼠标）。 */
-  onModalChange(kind: ModalKind | null): void;
+  onModalChange(kind: ModalKind | null, resumeMouseLook?: boolean): void;
 }
 
 export interface UIApi {
@@ -137,7 +146,7 @@ export interface UIApi {
   toggleInventory(): void;
   toggleMap(): void;
   openSettings(): void;
-  closeTopModal(): boolean;
+  closeTopModal(resumeMouseLook?: boolean): boolean;
   showDeath(reason: string): void;
   hideDeath(): void;
   showEnding(stats: EndingStats): void;

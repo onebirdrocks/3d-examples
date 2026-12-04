@@ -50,7 +50,7 @@ export interface CameraHandle {
 }
 
 const BASE_FOV = 55;
-const MIN_DIST = 2.4;
+const MIN_DIST = 1.35;
 const MAX_DIST = 16;
 const PITCH_MIN = -0.62;
 const PITCH_MAX = 1.38;
@@ -87,7 +87,8 @@ export function createCamera(physics: PhysicsHandle, exclude: RAPIER.Collider): 
 
   function orbitPose(view: CameraView, dt: number): void {
     // 目标点：头部高度 + 一点速度前瞻，垂直方向跟得慢一些，避免上下台阶时抖动
-    const head = view.state === 'swim' ? 1.25 : view.state === 'glide' ? 1.7 : HEAD;
+    const closeUp = view.state === 'ground' ? 1 - smoothstep(MIN_DIST, 2.4, wantDist) : 0;
+    const head = view.state === 'swim' ? 1.25 : view.state === 'glide' ? 1.7 : HEAD + closeUp * 0.06;
     const lead = view.state === 'glide' ? 0.3 : 0.14;
     target.set(
       view.position.x + clamp(view.velocity.x * lead, -1.6, 1.6),
@@ -107,7 +108,7 @@ export function createCamera(physics: PhysicsHandle, exclude: RAPIER.Collider): 
 
     // 状态决定视野与距离：滑翔时拉远、变广；攀爬时贴近
     const speed = Math.hypot(view.velocity.x, view.velocity.z);
-    let wantFov = BASE_FOV;
+    let wantFov = BASE_FOV - 8 * closeUp;
     let wantScale = 1;
     if (view.state === 'glide') {
       wantFov = BASE_FOV + 13;
@@ -235,7 +236,7 @@ export function createCamera(physics: PhysicsHandle, exclude: RAPIER.Collider): 
       const k = 0.0023 * sensitivity;
       yaw += input.mouseDX * k;
       pitch = clamp(pitch + input.mouseDY * k * (invertY ? -1 : 1), PITCH_MIN, PITCH_MAX);
-      if (input.wheel !== 0) wantDist = clamp(wantDist * (1 + input.wheel * 0.0011), MIN_DIST, MAX_DIST);
+      if (input.wheel !== 0) wantDist = clamp(wantDist * Math.exp(input.wheel * 0.0021), MIN_DIST, MAX_DIST);
       if (view.state === 'dead') yaw += dt * 0.16;
 
       orbitPose(view, dt);

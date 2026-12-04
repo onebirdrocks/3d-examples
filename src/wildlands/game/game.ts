@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { createAudio } from '../audio/audio';
-import { LANDMARK, PLAYER, REGION_NAME } from '../config';
+import { LANDMARK, PLAYER, PLAY_RADIUS, REGION_NAME, WORLD_SIZE } from '../config';
 import { createInput, type InputState } from '../core/input';
 import { clamp, damp, lerp } from '../core/math';
 import { createEnemies } from '../entities/enemies';
@@ -72,10 +73,11 @@ const ENEMY_SPAWNS: EnemySpawn[] = [
   { id: 'canyon-1', kind: 'sentinel', x: 186, z: -252, patrol: 6 },
 ];
 
-const QUALITY: Record<QualityLevel, { pixelRatio: number; shadow: number; shadowRange: number; bloom: boolean; msaa: number }> = {
-  high: { pixelRatio: 2, shadow: 2048, shadowRange: 62, bloom: true, msaa: 4 },
-  medium: { pixelRatio: 1.5, shadow: 1536, shadowRange: 54, bloom: true, msaa: 2 },
-  low: { pixelRatio: 1, shadow: 1024, shadowRange: 46, bloom: false, msaa: 0 },
+const MAX_RENDER_PIXELS = 4 * 1024 * 1024;
+const QUALITY: Record<QualityLevel, { pixelRatio: number; shadow: number; shadowRange: number; anisotropy: number; bloom: boolean }> = {
+  high: { pixelRatio: 2, shadow: 3072, shadowRange: 62, anisotropy: 8, bloom: true },
+  medium: { pixelRatio: 1.5, shadow: 1536, shadowRange: 54, anisotropy: 4, bloom: true },
+  low: { pixelRatio: 1, shadow: 1024, shadowRange: 46, anisotropy: 1, bloom: false },
 };
 
 /**
@@ -136,6 +138,7 @@ const GradeShader = {
 };
 
 interface SaveData {
+  trackedQuestId?: string | null;
   crystals: Record<CrystalId, boolean>;
   inserted: Record<CrystalId, boolean>;
   x: number;
@@ -147,26 +150,69 @@ interface SaveData {
   playTime: number;
 }
 
-function loadSettings(): GameSettings {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<GameSettings>) };
-  } catch {
-    /* 忽略损坏的设置 */
-  }
-  return { ...DEFAULT_SETTINGS };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function loadSave(): SaveData | null {
+function readStoredRecord(key: string): Record<string, unknown> | null {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
-    const data = JSON.parse(raw) as SaveData;
-    if (typeof data.x !== 'number' || !data.crystals) return null;
-    return data;
+    const data: unknown = JSON.parse(raw);
+    return isRecord(data) ? data : null;
   } catch {
     return null;
   }
+}
+
+function inRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function loadSettings(): GameSettings {
+  const settings = { ...DEFAULT_SETTINGS };
+  const data = readStoredRecord(SETTINGS_KEY);
+  if (!data) return settings;
+  for (const key of ['masterVolume', 'musicVolume', 'sfxVolume'] as const) {
+    if (inRange(data[key], 0, 1)) settings[key] = data[key];
+  }
+  if (inRange(data.mouseSensitivity, 0.2, 2.5)) settings.mouseSensitivity = data.mouseSensitivity;
+  for (const key of ['muted', 'invertY', 'adaptiveResolution', 'showPerf'] as const) {
+    if (typeof data[key] === 'boolean') settings[key] = data[key];
+  }
+  if (data.quality === 'low' || data.quality === 'medium' || data.quality === 'high') settings.quality = data.quality;
+  return settings;
+}
+
+function crystalFlags(value: unknown): Record<CrystalId, boolean> {
+  const flags = isRecord(value) ? value : {};
+  return { wind: flags.wind === true, earth: flags.earth === true, water: flags.water === true };
+}
+
+function loadSave(): SaveData | null {
+  const data = readStoredRecord(SAVE_KEY);
+  if (!data) return null;
+  const { x: savedX, z: savedZ } = data;
+  const hasPosition = inRange(savedX, -PLAY_RADIUS, PLAY_RADIUS) && inRange(savedZ, -PLAY_RADIUS, PLAY_RADIUS);
+  const hasProgress = isRecord(data.crystals) || isRecord(data.inserted) || Array.isArray(data.runes) || data.ended === true;
+  if (!hasPosition && !hasProgress) return null;
+  const x = hasPosition ? savedX : LANDMARK.start.spawnX;
+  const z = hasPosition ? savedZ : LANDMARK.start.spawnZ;
+  const ground = heightAt(x, z);
+  // 旧档可能缺少高度。保留可用的水平位置，按当前地面或水面恢复。
+  const y = hasPosition && inRange(data.y, ground - PLAYER.height, ground + WORLD_SIZE)
+    ? data.y : Math.max(ground, waterHeightAt(x, z));
+  const inserted = crystalFlags(data.inserted);
+  const crystals = crystalFlags(data.crystals);
+  for (const id of ['wind', 'earth', 'water'] as const) crystals[id] ||= inserted[id];
+  return {
+    x, y, z, crystals, inserted,
+    hour: inRange(data.hour, 0, 24) ? data.hour % 24 : START_HOUR,
+    playTime: inRange(data.playTime, 0, Number.MAX_SAFE_INTEGER) ? data.playTime : 0,
+    runes: Array.isArray(data.runes) ? data.runes.filter((id): id is string => typeof id === 'string') : [],
+    trackedQuestId: typeof data.trackedQuestId === 'string' ? data.trackedQuestId : null,
+    ended: data.ended === true,
+  };
 }
 
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -200,18 +246,20 @@ export interface GameDebug {
   setGrade(on: boolean): void;
 }
 
-export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement): Promise<GameDebug> {
+export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement, initialQuality?: QualityLevel): Promise<GameDebug> {
   // 必须早于任何材质编译：改写 three 的雾片段并给所有材质注入大气 uniform
   installAtmosphere(!new URLSearchParams(location.search).has('noatmo'));
 
   /* ---------------- UI 与设置 ---------------- */
 
   let settings = loadSettings();
+  if (initialQuality) settings.quality = initialQuality;
   let game: GameDebug | null = null;
   let mode: 'title' | 'play' = 'title';
   let cinematic = false;
   let dead = false;
   let modal: UIApi['modal'] = null;
+  let hadLockBeforeMenu = false;
   let paused = false;
   let time = 0;
   let timeOfDay = START_HOUR;
@@ -220,7 +268,6 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
   let treesFelled = 0;
   let deathT = 0;
   let saveT = 0;
-  let lastPauseToggleAt = -1e9;
   let fpsAcc = 0;
   let fpsFrames = 0;
   let fps = 60;
@@ -260,24 +307,36 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
         /* 无痕模式下可能写不进去 */
       }
       audio.setSettings(settings);
-      if (qualityChanged) applyQuality(settings.quality);
+      if (qualityChanged) {
+        applyQuality(settings.quality);
+      } else if (!settings.adaptiveResolution && resScale < 1) {
+        resScale = 1;
+        slowT = fastT = 0;
+        resize();
+      }
       if (!settings.showPerf) ui.setPerf(null);
     },
     onSelectEquipment(kind) {
       player.setEquipment(kind);
       audio.play('ui-click');
     },
-    onModalChange(kind) {
-      modal = kind;
-      paused = kind === 'pause' || kind === 'settings';
-      audio.setPaused(paused);
-      if (kind) {
-        input.setEnabled(false);
-        input.exitLock();
-      } else if (mode === 'play' && !cinematic && !dead) {
-        input.setEnabled(true);
-        input.requestLock();
+    onTrackQuest(id) {
+      const tracked = quest.track(id);
+      saveProgress();
+      return tracked;
+    },
+    onModalChange(kind, resumeMouseLook) {
+      if (kind && !modal) {
+        // 切换标签页时，blur 可能已经释放指针，随后才由 visibilitychange 暂停。
+        hadLockBeforeMenu = document.pointerLockElement === canvas ||
+          (kind === 'pause' && document.hidden && input.hadLockOnBlur);
       }
+      modal = kind;
+      paused = kind === 'pause' || kind === 'settings' || kind === 'map';
+      audio.setPaused(paused);
+      syncInputEnabled();
+      if (!kind && resumeMouseLook && hadLockBeforeMenu) input.requestLock();
+      if (!kind) hadLockBeforeMenu = false;
     },
   };
 
@@ -301,30 +360,52 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
   let composer: EffectComposer | null = null;
   let bloom: UnrealBloomPass | null = null;
   let grade: ShaderPass | null = null;
+  let contextLost = false;
+  let useDirectRendering = false;
 
-  function pixelRatio(): number {
-    return Math.max(0.5, Math.min(window.devicePixelRatio || 1, QUALITY[quality].pixelRatio) * resScale);
+  function pixelRatio(w: number, h: number): number {
+    const native = Math.min(window.devicePixelRatio || 1, QUALITY[quality].pixelRatio);
+    return Math.min(native, Math.sqrt(MAX_RENDER_PIXELS / (w * h))) * resScale;
+  }
+
+  function disposeComposer(): void {
+    if (!composer) return;
+    for (const pass of composer.passes) pass.dispose();
+    composer.dispose();
+    composer = null;
+    grade = null;
+    bloom = null;
+  }
+
+  function validateTargets(): void {
+    if (!composer) return;
+    const gl = renderer.getContext();
+    const targets = [composer.renderTarget1, composer.renderTarget2];
+    if (bloom) targets.push(bloom.renderTargetBright, ...bloom.renderTargetsHorizontal, ...bloom.renderTargetsVertical);
+    const previous = renderer.getRenderTarget();
+    const complete = targets.every(target => {
+      renderer.setRenderTarget(target);
+      return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    });
+    renderer.setRenderTarget(previous);
+    if (!complete) disposeComposer();
   }
 
   function buildComposer(): void {
-    composer?.dispose();
-    bloom?.dispose();
-    grade?.dispose();
-    composer = null;
-    bloom = null;
-    grade = null;
-    const q = QUALITY[quality];
-    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: q.msaa });
-    composer = new EffectComposer(renderer, target);
+    if (useDirectRendering || !(renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'))) return;
+    composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, cam.camera));
-    if (q.bloom) {
-      bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.34, 0.62, 1.0);
+    if (QUALITY[quality].bloom) {
+      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      bloom = new UnrealBloomPass(size, 0.34, 0.62, 1.0);
       composer.addPass(bloom);
     }
     composer.addPass(new OutputPass());
+    // 屏幕空间抗锯齿无需给 HDR 颜色和深度缓冲区分配多份采样。
+    if (QUALITY[quality].bloom) composer.addPass(new FXAAPass());
     grade = new ShaderPass(GradeShader);
     composer.addPass(grade);
+    validateTargets();
     syncGrade();
   }
 
@@ -341,6 +422,16 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
   await nextFrame();
 
   const sky = createSky(scene);
+  function applySurfaceQuality(): void {
+    const preset = QUALITY[quality];
+    sky.setShadowQuality(Math.min(preset.shadow, renderer.capabilities.maxTextureSize), preset.shadowRange);
+    const anisotropy = Math.max(1, Math.min(preset.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+    for (const texture of [terrain.biomeTexture, terrain.auxTexture]) {
+      texture.anisotropy = anisotropy;
+      texture.needsUpdate = true;
+    }
+  }
+  applySurfaceQuality();
   const wind = createWind();
   const water = createWater(scene);
   let grass: GrassHandle = createGrass(terrain, quality);
@@ -471,9 +562,14 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
   });
   questRef = quest;
 
-  const input = createInput(canvas);
+  const input = createInput(canvas, () => player.clearQueuedAttack());
+  syncInputEnabled();
 
-  ui.setMapImage(buildMapImage(terrain, 512), 1000);
+  function syncInputEnabled(): void {
+    input.setEnabled(mode === 'play' && !modal && !cinematic && !dead);
+  }
+
+  ui.setMapImage(buildMapImage(terrain, 512), WORLD_SIZE);
 
   /* ---------------- 玩家事件 ---------------- */
 
@@ -533,7 +629,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
         audio.play('death', at);
         dead = true;
         deathT = 1.7;
-        input.setEnabled(false);
+        syncInputEnabled();
         break;
       case 'climb-start':
         audio.play('step-stone', at);
@@ -576,6 +672,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
 
   function saveProgress(): void {
     const data: SaveData = {
+      trackedQuestId: quest.tracked?.id ?? null,
       crystals: { ...quest.crystals },
       inserted: { ...props.temple.inserted },
       x: player.position.x,
@@ -619,13 +716,14 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     mode = 'play';
     ui.setHudVisible(false);
     const save = loadSave();
-    if (save && (save.crystals.wind || save.crystals.earth || save.crystals.water)) {
+    if (save) {
       // 读取进度：晶石、已嵌入的晶石、符文石、神庙状态、位置与时间
       props.restore(save.crystals, save.inserted ?? { wind: false, earth: false, water: false }, save.runes ?? [], save.ended === true);
-      quest.restore(save.crystals, save.ended === true);
+      quest.restore(save.crystals, save.ended === true, save.trackedQuestId);
       placePlayer(save.x, save.z, save.y + 0.2);
       timeOfDay = save.hour;
       playTime = save.playTime;
+      syncInputEnabled();
       ui.setHudVisible(true);
       ui.notify('已从上次的进度继续', 'info');
       return;
@@ -635,7 +733,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
 
   function playIntro(): void {
     cinematic = true;
-    input.setEnabled(false);
+    syncInputEnabled();
     player.setFrozen(true);
     const sx = LANDMARK.start.spawnX;
     const sz = LANDMARK.start.spawnZ;
@@ -665,8 +763,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
         player.setFrozen(false);
         ui.setCinematic(null);
         ui.setHudVisible(true);
-        input.setEnabled(true);
-        input.requestLock();
+        syncInputEnabled();
       },
     };
     cam.playShot(shot);
@@ -679,7 +776,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
 
   function playEnding(_kind: 'ending', done: () => void): void {
     cinematic = true;
-    input.setEnabled(false);
+    syncInputEnabled();
     player.setFrozen(true);
     ui.setHudVisible(false);
     const T = props.temple;
@@ -713,10 +810,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
         ui.setHudVisible(true);
         cinematic = false;
         done();
-        if (!modal) {
-          input.setEnabled(true);
-          input.requestLock();
-        }
+        syncInputEnabled();
       },
     };
     cam.playShot(shot);
@@ -745,8 +839,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     player.revive();
     placePlayer(best.x, best.z);
     enemies.reset();
-    input.setEnabled(true);
-    input.requestLock();
+    syncInputEnabled();
     ui.notify('风把你送回了安全的地方', 'info');
   }
 
@@ -775,8 +868,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     introSubs = [];
     ui.setCinematic(null);
     ui.setHudVisible(true);
-    input.setEnabled(true);
-    input.requestLock();
+    syncInputEnabled();
   }
 
   function toTitle(): void {
@@ -792,16 +884,16 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     ui.setTutorial(null);
     ui.setRegionBanner(null);
     mode = 'title';
-    input.setEnabled(false);
-    input.exitLock();
+    syncInputEnabled();
     player.setFrozen(false);
     placePlayer(spawnPoint().x, spawnPoint().z);
     ui.showTitle();
   }
 
   function applyQuality(q: QualityLevel): void {
+    disposeComposer();
     quality = q;
-    sky.setShadowQuality(QUALITY[q].shadow, QUALITY[q].shadowRange);
+    applySurfaceQuality();
     scene.remove(grass.group);
     grass.dispose();
     grass = createGrass(terrain, q);
@@ -831,31 +923,37 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
   function resize(): void {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
-    renderer.setPixelRatio(pixelRatio());
-    renderer.setSize(w, h, false);
+    const ratio = pixelRatio(w, h);
+    renderer.setDrawingBufferSize(w, h, ratio);
     cam.setAspect(w / h);
     if (composer) {
-      composer.setPixelRatio(pixelRatio());
+      composer.setPixelRatio(ratio);
       composer.setSize(w, h);
+      validateTargets();
     }
     syncGrade();
   }
   window.addEventListener('resize', resize);
+  contextLost = renderer.getContext().isContextLost();
+  useDirectRendering = contextLost;
+  canvas.addEventListener('webglcontextlost', () => {
+    contextLost = true;
+    useDirectRendering = true;
+    disposeComposer();
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    // Three 已恢复上下文；此会话先用默认帧缓冲，避免重复申请刚才丢失的显存。
+    contextLost = false;
+    resScale = Math.min(resScale, 0.75);
+    resize();
+  });
   resize();
   buildComposer();
 
-  /* ---------------- 输入补充：指针锁定、Esc、Tab ---------------- */
+  /* ---------------- 真实与模拟的暂停键 ---------------- */
 
-  /**
-   * 暂停开关的唯一入口：真实按键、指针锁定丢失、模拟输入都走这里。
-   * 去抖用墙上时钟——暂停期间游戏时间不前进，用游戏时间做去抖会让 Esc 再也关不掉暂停菜单；
-   * 同一次 Esc 也可能既触发按键又触发指针锁定丢失。
-   */
-  function togglePauseFromInput(): boolean {
-    const now = performance.now();
-    if (now - lastPauseToggleAt < 250) return false;
-    lastPauseToggleAt = now;
-    if (modal) return ui.closeTopModal();
+  function togglePauseFromInput(resumeMouseLook = false): boolean {
+    if (modal) return ui.closeTopModal(resumeMouseLook);
     if (mode === 'play' && !cinematic && !dead) {
       ui.togglePause();
       return true;
@@ -863,23 +961,12 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     return false;
   }
 
-  canvas.addEventListener('mousedown', () => {
-    if (mode === 'play' && !modal && !cinematic && !dead) input.requestLock();
-  });
-
-  // 指针锁定丢失只会「打开」暂停：模态框自己会释放指针锁定，
-  // 不能因为这次 pointerlockchange 把刚弹出来的界面（结局、死亡）关掉。
-  document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement === canvas) return;
-    if (mode === 'play' && !modal && !cinematic && !dead) togglePauseFromInput();
-  });
-
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Escape' && e.code !== 'KeyP') return;
     if (e.repeat) return;
     // 模态框打开时输入被禁用，按键到不了 input.state，由这里负责关闭；
     // 没有模态框时交给主循环里的 pausePressed，避免一次按键开关两次。
-    if (modal && togglePauseFromInput()) e.preventDefault();
+    if (modal && togglePauseFromInput(e.code === 'KeyP')) e.preventDefault();
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -904,6 +991,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     objectiveDetail: '',
     compassYaw: 0,
     markers: quest.markers,
+    tracked: null,
     player: { x: 0, y: 0, z: 0, yaw: 0 },
     prompt: null,
     clock: START_HOUR,
@@ -1178,7 +1266,9 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     snapshot.equipment = player.equipment;
     snapshot.objective = quest.objective;
     snapshot.objectiveDetail = quest.objectiveDetail;
+    snapshot.tracked = quest.tracked;
     snapshot.compassYaw = cam.yaw;
+    snapshot.freeLookHint = input.needsLookHint && !modal && !cinematic && !dead;
     snapshot.player.x = player.position.x;
     snapshot.player.y = player.position.y;
     snapshot.player.z = player.position.z;
@@ -1281,7 +1371,7 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
       if (frameMs > 22) {
         slowT += dt;
         fastT = 0;
-      } else if (frameMs < 13.5) {
+      } else if (frameMs < 17.8) {
         fastT += dt;
         slowT = 0;
       } else {
@@ -1308,12 +1398,22 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
   function frame(now: number): void {
     const rawDt = Math.max(0, (now - last) / 1000);
     last = now;
+    if (contextLost) {
+      requestAnimationFrame(frame);
+      return;
+    }
     const dt = Math.min(rawDt, 0.1);
     input.update();
 
     // 暂停键（Esc / P）。真实按键在 input 被禁用时由上面的 keydown 监听处理，
     // 其余情况都走这里；放在 simulate 之外，暂停中也能用 Esc 关掉暂停菜单。
     if (input.state.pausePressed && mode === 'play') togglePauseFromInput();
+
+    // 任务地图是静止画面，选中目标时由 UI 重绘。关闭后继续沿用当前帧时钟。
+    if (modal === 'map') {
+      requestAnimationFrame(frame);
+      return;
+    }
 
     const simulate = mode === 'play' && !paused;
     if (simulate) {
@@ -1361,12 +1461,13 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
     if (mode === 'play') updateHud(dt);
     updateAudio(dt);
 
+    // 调整绘图缓冲区会清空画面。先读取上一帧的统计、调整分辨率，再画这一帧。
+    updatePerf(dt, rawDt);
     renderer.info.reset();
     if (grade) grade.uniforms.uTime.value = (now / 1000) % 97;
     if (composer) composer.render(dt);
     else renderer.render(scene, cam.camera);
 
-    updatePerf(dt, rawDt);
     frames++;
     (window as unknown as { __frames: number }).__frames = frames;
     requestAnimationFrame(frame);
@@ -1468,7 +1569,6 @@ export async function createGame(canvas: HTMLCanvasElement, uiRoot: HTMLElement)
 
   // 初始：标题界面，镜头在悬崖上缓缓游移
   placePlayer(spawnPoint().x, spawnPoint().z);
-  input.setEnabled(false);
   ui.setLoading(1, '荒野在等你');
   await nextFrame();
   ui.finishLoading();
