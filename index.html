@@ -50,6 +50,30 @@
           <button class="btn btn--ghost" id="enter-xr" aria-describedby="xr-note" disabled>进入沉浸体验</button>
         </div>
         <p class="hero__note" id="xr-note" role="status"></p>
+
+        <a class="feature" href="./wildlands.html" aria-label="进入 Wildlands: Echoes of the Wind 开放世界冒险">
+          <span class="feature__mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="40" height="40" fill="none">
+              <defs>
+                <linearGradient id="feature-gem" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#7fe0d0" />
+                  <stop offset="1" stop-color="#f2c46d" />
+                </linearGradient>
+              </defs>
+              <path d="M24 5l11 17-11 21-11-21z" fill="url(#feature-gem)" />
+              <path d="M24 5l11 17H13z" fill="rgba(255,255,255,0.28)" />
+              <path d="M10 30c6 4 12 4 17 0s9-4 13-1" stroke="#d8f7ef" stroke-width="1.6" stroke-linecap="round" opacity="0.8" />
+            </svg>
+          </span>
+          <span class="feature__body">
+            <span class="feature__eyebrow">Wildlands: Echoes of the Wind</span>
+            <span class="feature__title">荒野之境 · 风之回响</span>
+            <span class="feature__desc">
+              原创 3D 开放世界冒险：在悬崖与草原间攀爬、滑翔、游泳，砍树、点火、推动岩石，解开三个元素试炼，唤醒沉睡的神庙。
+            </span>
+          </span>
+          <span class="feature__cta">进入游戏 <span aria-hidden="true">→</span></span>
+        </a>
       </section>
 
       <section class="gallery" id="gallery">
@@ -77,6 +101,7 @@
     <footer class="site-footer">
       <span>基于 <code>three.js</code> + <code>WebXR</code> 构建 · 同一套代码适配网页与 Vision Pro</span>
       <span class="site-footer__links">
+        <a href="./wildlands.html">荒野之境 · 开放世界冒险</a>
         <a href="./webgpu.html">WebGPU / TSL 实验场</a>
         <a href="./lab.html">场景实验室</a>
         <span id="footer-status"></span>

@@ -22,6 +22,7 @@ export default defineConfig({
         scene: r('./scene.html'),
         lab: r('./lab.html'),
         webgpu: r('./webgpu.html'),
+        wildlands: r('./wildlands.html'),
       },
     },
   },

@@ -47,6 +47,7 @@ npm run thumbnails:check # 检查静态预览完整性
 | `/scene.html?id=<id>` | 场景查看器：呼吸引导、混音、画质、定时、控制栏与沉浸 / AR 放置 |
 | `/lab.html?scene=<id>` | 场景实验室：单独调试某个场景 |
 | `/webgpu.html` | WebGPU / TSL 实验场（独立管线，不在画廊内） |
+| `/wildlands.html` | Wildlands: Echoes of the Wind — 原创 3D 开放世界冒险游戏（说明见 `README-wildlands.md`） |
 
 ---
 
